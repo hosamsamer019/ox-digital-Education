@@ -43,7 +43,7 @@ interface FinancialStatusResponse {
 export default function FinancialRestrictedPage() {
   const { t } = useLanguage();
   const navigate = useNavigate();
-  const { user, isAuthenticated, logout } = useAuth();
+  const { user, isAuthenticated, logout, updateUser } = useAuth();
   const [loading, setLoading] = useState(false);
   const [statusData, setStatusData] = useState<FinancialStatusResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,16 +56,9 @@ export default function FinancialRestrictedPage() {
       setStatusData(res.data);
       if (res.data.financialAccessStatus === 'ACTIVE') {
         toast.success(t('تم تسوية الرسوم واستعادة الوصول بنجاح! جاري التوجيه...'));
-        // Update local user in storage if needed
-        const saved = localStorage.getItem('edu-user');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          parsed.financialAccessStatus = 'ACTIVE';
-          localStorage.setItem('edu-user', JSON.stringify(parsed));
-        }
-        setTimeout(() => {
-          navigate(getDefaultRouteForRole(user?.role || 'CENTER_STUDENT'), { replace: true });
-        }, 1200);
+        // NF-03: Update AuthContext state atomically (updates both React state and edu-user storage) to prevent redirect loop
+        updateUser({ financialAccessStatus: 'ACTIVE' });
+        navigate(getDefaultRouteForRole(user?.role || 'CENTER_STUDENT'), { replace: true });
       }
     } catch (err: any) {
       console.error('Error fetching financial status:', err);

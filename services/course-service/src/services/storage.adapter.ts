@@ -17,6 +17,7 @@ import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { logger } from '@shared/utils';
+import { generateSafeStorageFilename, validateMagicBytes } from '../middlewares/upload.middleware.js';
 
 export type StorageBackend = 'r2' | 'supabase' | 'local';
 
@@ -28,63 +29,118 @@ export interface UploadResult {
   size: number;
 }
 
-// Environment variables
-const R2_ENDPOINT = process.env.CLOUDFLARE_R2_ENDPOINT;
-const R2_ACCESS_KEY = process.env.CLOUDFLARE_R2_ACCESS_KEY_ID;
-const R2_SECRET_KEY = process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY;
-const R2_BUCKET = process.env.CLOUDFLARE_R2_BUCKET_NAME || 'platform-videos-prod';
-const R2_PUBLIC = process.env.CLOUDFLARE_R2_PUBLIC_DOMAIN;
-
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const SUPABASE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'platform-uploads';
-
+// Phase 1.10 (SEC-05): Lazy runtime initialization so ESM import order before dotenv.config()
+// never silently drops R2/Supabase credentials or forces an unintended local fallback.
 let s3Client: S3Client | null = null;
 let supabaseStorage: StorageClient | null = null;
 let activeBackend: StorageBackend = 'local';
+let storageInitialized = false;
+let resolvedR2Bucket = 'platform-videos-prod';
+let resolvedR2Public: string | undefined;
+let resolvedSupabaseBucket = 'platform-uploads';
 
-if (R2_ENDPOINT && R2_ACCESS_KEY && R2_SECRET_KEY) {
-  // Strict Development Storage Allowlist Guard
-  if (process.env.NODE_ENV !== 'production') {
-    const allowedEndpoints = [
-      'http://ox-digital-dev-minio:9000',
-      'http://127.0.0.1:9100',
-      'http://localhost:9100',
-    ];
-    if (!allowedEndpoints.includes(R2_ENDPOINT)) {
-      logger.error('[FATAL] Development course-service rejected non-allowlisted storage endpoint.');
-      process.exit(1);
-    }
-    if (R2_BUCKET !== 'ox-digital-dev-hls') {
-      logger.error('[FATAL] Development course-service rejected non-allowlisted bucket name.');
-      process.exit(1);
-    }
+export function resetStorageAdapterForTesting() {
+  if (process.env.NODE_ENV !== 'test') {
+    throw new Error('resetStorageAdapterForTesting is only available when NODE_ENV=test');
   }
+  s3Client = null;
+  supabaseStorage = null;
+  activeBackend = 'local';
+  storageInitialized = false;
+}
 
-  s3Client = new S3Client({
-    region: 'auto',
-    endpoint: R2_ENDPOINT,
-    credentials: {
-      accessKeyId: R2_ACCESS_KEY,
-      secretAccessKey: R2_SECRET_KEY,
-    },
-    forcePathStyle: process.env.S3_FORCE_PATH_STYLE === 'true',
-  });
-  activeBackend = 'r2';
-  logger.info('[Storage] Backend: Cloudflare R2 / S3-compatible');
-} else if (SUPABASE_URL && SUPABASE_KEY) {
-  supabaseStorage = new StorageClient(`${SUPABASE_URL}/storage/v1`, {
-    apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${SUPABASE_KEY}`,
-  });
-  activeBackend = 'supabase';
-  logger.info('[Storage] Backend: Supabase Storage');
-} else {
-  logger.info('[Storage] Backend: Local Disk (Fallback)');
+function ensureStorageInitialized(): void {
+  if (storageInitialized) return;
+
+  const R2_ENDPOINT = process.env.CLOUDFLARE_R2_ENDPOINT;
+  const R2_ACCESS_KEY = process.env.CLOUDFLARE_R2_ACCESS_KEY_ID;
+  const R2_SECRET_KEY = process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY;
+  resolvedR2Bucket = process.env.CLOUDFLARE_R2_BUCKET_NAME || 'platform-videos-prod';
+  resolvedR2Public = process.env.CLOUDFLARE_R2_PUBLIC_DOMAIN;
+
+  const SUPABASE_URL = process.env.SUPABASE_URL;
+  const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  resolvedSupabaseBucket = process.env.SUPABASE_STORAGE_BUCKET || 'platform-uploads';
+
+  if (R2_ENDPOINT && R2_ACCESS_KEY && R2_SECRET_KEY) {
+    // Strict Development Storage Allowlist Guard
+    if (process.env.NODE_ENV !== 'production') {
+      const allowedEndpoints = [
+        'http://ox-digital-dev-minio:9000',
+        'http://127.0.0.1:9100',
+        'http://localhost:9100',
+      ];
+      if (!allowedEndpoints.includes(R2_ENDPOINT)) {
+        logger.error('[FATAL] Development course-service rejected non-allowlisted storage endpoint.');
+        if (process.env.NODE_ENV === 'test') {
+          throw new Error('Non-allowlisted development storage endpoint');
+        }
+        process.exit(1);
+      }
+      if (resolvedR2Bucket !== 'ox-digital-dev-hls') {
+        logger.error('[FATAL] Development course-service rejected non-allowlisted bucket name.');
+        if (process.env.NODE_ENV === 'test') {
+          throw new Error('Non-allowlisted development storage bucket');
+        }
+        process.exit(1);
+      }
+    }
+
+    s3Client = new S3Client({
+      region: 'auto',
+      endpoint: R2_ENDPOINT,
+      credentials: {
+        accessKeyId: R2_ACCESS_KEY,
+        secretAccessKey: R2_SECRET_KEY,
+      },
+      forcePathStyle: process.env.S3_FORCE_PATH_STYLE === 'true',
+    });
+    activeBackend = 'r2';
+    logger.info('[Storage] Backend: Cloudflare R2 / S3-compatible');
+  } else if (SUPABASE_URL && SUPABASE_KEY) {
+    supabaseStorage = new StorageClient(`${SUPABASE_URL}/storage/v1`, {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+    });
+    activeBackend = 'supabase';
+    logger.info('[Storage] Backend: Supabase Storage');
+  } else {
+    activeBackend = 'local';
+    logger.info('[Storage] Backend: Local Disk (Fallback)');
+  }
+  // Phase 1.10 adversarial fix: mark initialized ONLY after configuration checks succeed
+  storageInitialized = true;
 }
 
 export function getActiveBackend(): StorageBackend {
+  ensureStorageInitialized();
   return activeBackend;
+}
+
+/**
+ * Phase 1.8 / 1.10 (SEC-05): Authenticated server-side fetch for private cloud-stored assessment assets.
+ * Never returns or falls back to a public URL. Returns null when running on local disk or when object is absent.
+ */
+export async function fetchPrivateCloudAssetBuffer(
+  storageKey: string
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  ensureStorageInitialized();
+  if (!storageKey || !storageKey.startsWith('assessment-assets/') || storageKey.includes('..')) {
+    return null;
+  }
+  if (activeBackend === 'r2' && s3Client) {
+    const resp = await s3Client.send(new GetObjectCommand({ Bucket: resolvedR2Bucket, Key: storageKey }));
+    if (!resp.Body) return null;
+    const bytes = await resp.Body.transformToByteArray();
+    return { buffer: Buffer.from(bytes), contentType: resp.ContentType || 'application/octet-stream' };
+  }
+  if (activeBackend === 'supabase' && supabaseStorage) {
+    const { data, error } = await supabaseStorage.from(resolvedSupabaseBucket).download(storageKey);
+    if (error || !data) return null;
+    const arrayBuf = await data.arrayBuffer();
+    return { buffer: Buffer.from(arrayBuf), contentType: data.type || 'application/octet-stream' };
+  }
+  return null;
 }
 
 /**
@@ -96,12 +152,13 @@ export async function generateSignedUploadUrl(
   mimetype: string,
   fileSize: number
 ) {
+  ensureStorageInitialized();
   const ext = path.extname(filename);
   const uuidFilename = `${userId}/${randomUUID()}${ext}`;
 
   if (activeBackend === 'r2' && s3Client) {
     const command = new PutObjectCommand({
-      Bucket: R2_BUCKET,
+      Bucket: resolvedR2Bucket,
       Key: uuidFilename,
       ContentType: mimetype,
     });
@@ -213,28 +270,40 @@ export function validateImageSignature(
  */
 export async function uploadBuffer(
   buffer: Buffer,
-  originalName: string,
+  _originalName: string,
   mimetype: string,
   keyPrefix = 'assessment-assets'
 ): Promise<UploadResult> {
-  const ext = path.extname(originalName).toLowerCase();
-  const safeFilename = `${keyPrefix}/${randomUUID()}${ext}`;
+  // SEC-05: Enforce magic-byte validation and derive storage extension strictly from validated MIME (never originalName)
+  if (!validateMagicBytes(buffer, mimetype)) {
+    throw new Error(`Upload rejected: buffer magic bytes do not match declared MIME type (${mimetype})`);
+  }
+  const safePrefix = keyPrefix.replace(/[^a-zA-Z0-9_\-]/g, '');
+  const safeBasename = generateSafeStorageFilename(mimetype);
+  const safeFilename = `${safePrefix}/${safeBasename}`;
+
+  ensureStorageInitialized();
+  const isPrivateAssessmentAsset = safePrefix === 'assessment-assets';
 
   if (activeBackend === 'r2' && s3Client) {
     const command = new PutObjectCommand({
-      Bucket: R2_BUCKET,
+      Bucket: resolvedR2Bucket,
       Key: safeFilename,
       Body: buffer,
       ContentType: mimetype,
     });
     await s3Client.send(command);
 
-    const publicUrl = R2_PUBLIC
-      ? `${R2_PUBLIC.replace(/\/$/, '')}/${safeFilename}`
-      : `https://${R2_BUCKET}.r2.cloudflarestorage.com/${safeFilename}`;
+    // Phase 1.8 (SEC-05): Private assessment assets NEVER expose an unrestricted public bucket URL.
+    // All retrieval is routed through the authenticated, institution-authorized endpoint.
+    const url = isPrivateAssessmentAsset
+      ? `/uploads/assessment-assets/${safeBasename}`
+      : (resolvedR2Public
+          ? `${resolvedR2Public.replace(/\/$/, '')}/${safeFilename}`
+          : `https://${resolvedR2Bucket}.r2.cloudflarestorage.com/${safeFilename}`);
 
     return {
-      url: publicUrl,
+      url,
       backend: 'r2',
       filename: safeFilename,
       mimetype,
@@ -242,15 +311,18 @@ export async function uploadBuffer(
     };
   } else if (supabaseStorage) {
     const { error } = await supabaseStorage
-      .from(SUPABASE_BUCKET)
+      .from(resolvedSupabaseBucket)
       .upload(safeFilename, buffer, { contentType: mimetype, upsert: false });
 
     if (error) throw new Error(`Supabase upload failed: ${error.message}`);
 
-    const { data } = supabaseStorage.from(SUPABASE_BUCKET).getPublicUrl(safeFilename);
+    // Phase 1.8 (SEC-05): Never return a public Supabase URL for private assessment assets.
+    const url = isPrivateAssessmentAsset
+      ? `/uploads/assessment-assets/${safeBasename}`
+      : supabaseStorage.from(resolvedSupabaseBucket).getPublicUrl(safeFilename).data.publicUrl;
 
     return {
-      url: data.publicUrl,
+      url,
       backend: 'supabase',
       filename: safeFilename,
       mimetype,
@@ -280,21 +352,32 @@ export async function uploadBuffer(
  */
 export async function uploadFile(
   filePath: string,
-  originalName: string,
+  _originalName: string,
   mimetype: string
 ): Promise<UploadResult> {
-  const ext = path.extname(originalName);
-  const filename = `${randomUUID()}${ext}`;
+  // SEC-05: Never trust client originalName extension; derive strictly from validated MIME type
+  const headerBuf = Buffer.alloc(16);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    fs.readSync(fd, headerBuf, 0, 16, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (!validateMagicBytes(headerBuf, mimetype)) {
+    throw new Error(`Upload rejected: file magic bytes do not match declared MIME type (${mimetype})`);
+  }
+  const filename = generateSafeStorageFilename(mimetype);
 
+  ensureStorageInitialized();
   if (supabaseStorage) {
     const fileStream = fs.createReadStream(filePath);
     const { error } = await supabaseStorage
-      .from(SUPABASE_BUCKET)
+      .from(resolvedSupabaseBucket)
       .upload(filename, fileStream, { contentType: mimetype, upsert: false });
 
     if (error) throw new Error(`Supabase upload failed: ${error.message}`);
 
-    const { data } = supabaseStorage.from(SUPABASE_BUCKET).getPublicUrl(filename);
+    const { data } = supabaseStorage.from(resolvedSupabaseBucket).getPublicUrl(filename);
 
     return {
       url: data.publicUrl,
@@ -333,10 +416,11 @@ export async function deleteFile(filename: string): Promise<void> {
     throw new Error('Invalid storage key: path traversal detected');
   }
 
+  ensureStorageInitialized();
   if (activeBackend === 'r2' && s3Client) {
     try {
       const command = new DeleteObjectCommand({
-        Bucket: R2_BUCKET,
+        Bucket: resolvedR2Bucket,
         Key: filename,
       });
       await s3Client.send(command);
@@ -345,7 +429,7 @@ export async function deleteFile(filename: string): Promise<void> {
     }
   } else if (supabaseStorage) {
     try {
-      const { error } = await supabaseStorage.from(SUPABASE_BUCKET).remove([filename]);
+      const { error } = await supabaseStorage.from(resolvedSupabaseBucket).remove([filename]);
       if (error) logger.warn(`[Storage] Supabase delete warning for ${filename}: ${error.message}`);
     } catch (err: any) {
       logger.warn(`[Storage] Supabase delete error for ${filename}: ${err.message}`);
@@ -400,10 +484,11 @@ export async function getHlsObjectStream(
     throw new Error('Invalid storage key: path traversal detected');
   }
 
+  ensureStorageInitialized();
   if (activeBackend === 'r2' && s3Client) {
     try {
       const command = new GetObjectCommand({
-        Bucket: R2_BUCKET,
+        Bucket: resolvedR2Bucket,
         Key: key,
         Range: range,
       });

@@ -49,7 +49,7 @@ export function getCairoDateInfo(date = new Date()): {
  * Core daily automated locking job
  * Idempotent: Evaluates per-teacher access state and only transitions / notifies once per state change.
  */
-export async function runBrdDailyLockEvaluation(referenceDate = new Date()) {
+export async function runBrdDailyLockEvaluation(referenceDate = new Date(), institutionId?: string) {
   if (isJobRunning) {
     logger.warn('[BrdDailyLock] Job execution already in progress, skipping concurrent run.');
     return { skipped: true };
@@ -57,7 +57,7 @@ export async function runBrdDailyLockEvaluation(referenceDate = new Date()) {
 
   isJobRunning = true;
   const cairo = getCairoDateInfo(referenceDate);
-  logger.info(`[BrdDailyLock] Executing evaluation for Cairo date: ${cairo.isoDateStr} (Year: ${cairo.year}, Month: ${cairo.month}, Day: ${cairo.day})`);
+  logger.info(`[BrdDailyLock] Executing evaluation for Cairo date: ${cairo.isoDateStr} (Year: ${cairo.year}, Month: ${cairo.month}, Day: ${cairo.day}, Scope: ${institutionId || 'SYSTEM_GLOBAL'})`);
 
   let lockedCount = 0;
   let graceCount = 0;
@@ -65,10 +65,11 @@ export async function runBrdDailyLockEvaluation(referenceDate = new Date()) {
   let reminderCount = 0;
 
   try {
-    // 1. Fetch all active student-teacher relationships
+    // 1. Fetch active student-teacher relationships (scoped to institutionId when triggered by tenant Manager)
     const enrollments = await db.studentTeacher.findMany({
       where: {
-        status: 'ACTIVE'
+        status: 'ACTIVE',
+        ...(institutionId ? { student: { institutionId } } : {})
       },
       include: {
         student: {

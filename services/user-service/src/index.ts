@@ -9,7 +9,7 @@ import attendanceRoutes from './routes/attendance.routes.js';
 import notificationRoutes from './routes/notification.routes.js';
 import accountingRoutes from './routes/accounting.routes.js';
 import brdSubscriptionRoutes from './routes/brdSubscription.routes.js';
-import { logger, globalErrorHandler, validateEnv, initSentry, createCorsOptions, configureTrustProxy } from '@shared/utils';
+import { logger, globalErrorHandler, validateEnv, initSentry, createCorsOptions, configureTrustProxy, initRedisForService } from '@shared/utils';
 import { userRateLimiter } from './middlewares/rateLimiter.js';
 import { startMonthlyFeeRestrictionScheduler, stopMonthlyFeeRestrictionScheduler } from './jobs/monthlyFeeRestriction.scheduler.js';
 import { startBrdDailyLockScheduler, stopBrdDailyLockScheduler } from './jobs/brdDailyLock.scheduler.js';
@@ -53,19 +53,32 @@ app.use('/api', brdSubscriptionRoutes);
 app.use(globalErrorHandler);
 
 if (process.env.NODE_ENV !== 'test') {
-  const server = app.listen(PORT, () => {
-    logger.info(`🚀 User Service running on http://localhost:${PORT}`);
-    // Start automated monthly fee restriction scheduler
-    if (process.env.DISABLE_RESTRICTION_SCHEDULER !== 'true') {
-      startMonthlyFeeRestrictionScheduler();
-      startBrdDailyLockScheduler();
-    }
-  });
+  const HOST = process.env.HOST || '127.0.0.1';
+  let server: ReturnType<typeof app.listen> | null = null;
+  // Phase 1.8 (SEC-10): initialize this process's Redis session store BEFORE accepting protected traffic
+  initRedisForService('user-service')
+    .then(() => {
+      server = app.listen(Number(PORT), HOST, () => {
+        logger.info(`🚀 User Service running on http://${HOST}:${PORT}`);
+        // Start automated monthly fee restriction scheduler
+        if (process.env.DISABLE_RESTRICTION_SCHEDULER !== 'true') {
+          startMonthlyFeeRestrictionScheduler();
+          startBrdDailyLockScheduler();
+        }
+      });
+    })
+    .catch((err) => {
+      logger.error('CRITICAL: user-service cannot start without its Redis session store.', err);
+      process.exit(1);
+    });
 
   const shutdown = () => {
     logger.info('Shutting down User Service...');
     stopMonthlyFeeRestrictionScheduler();
     stopBrdDailyLockScheduler();
+    if (!server) {
+      process.exit(0);
+    }
     server.close(() => {
       logger.info('User Service terminated gracefully.');
       process.exit(0);

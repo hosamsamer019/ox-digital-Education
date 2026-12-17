@@ -9,34 +9,14 @@ import { GeneratorService } from './services/generator.service.js';
 import { ValidatorService } from './services/validator.service.js';
 import { verifyToken, AuthRequest } from './middlewares/auth.middleware.js';
 import { aiRateLimiter } from './middlewares/rateLimiter.js';
-import { logger, globalErrorHandler, validateEnv, createCorsOptions, configureTrustProxy } from '@shared/utils';
+import { logger, globalErrorHandler, validateEnv, createCorsOptions, configureTrustProxy, initRedisForService } from '@shared/utils';
 import { db } from '../../../packages/database/src/index.js';
+import { loadAiServiceEnv } from './config/envLoader.js';
+import { aiRequestContext } from './services/monitor.service.js';
 
-import fs from 'fs';
-import path from 'path';
-
-// Discover and load environment files safely without overriding container runtime env
-const candidateEnvPaths = [
-  path.resolve(process.cwd(), '.env.production'),
-  path.resolve(process.cwd(), '.env'),
-  path.resolve(process.cwd(), 'services/ai-service/.env'),
-  path.resolve(process.cwd(), '../.env.production'),
-  path.resolve(process.cwd(), '../.env'),
-  path.resolve(process.cwd(), '../../.env.production'),
-  path.resolve(process.cwd(), '../../.env'),
-  '/app/.env.production',
-  '/app/.env'
-];
-
-for (const envPath of candidateEnvPaths) {
-  try {
-    if (fs.existsSync(envPath)) {
-      dotenv.config({ path: envPath });
-    }
-  } catch {
-    // Ignore file read errors
-  }
-}
+// Phase 1.8: Never backfill local development from `.env.production` (see config/envLoader.ts).
+// Explicit runtime environment variables are preserved; production files load only when NODE_ENV=production.
+loadAiServiceEnv();
 
 // Normalize OpenRouter API key across aliases
 const resolvedOpenRouterKey = (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim())
@@ -71,6 +51,9 @@ app.use(helmet());
 const corsOptions = createCorsOptions();
 app.use(cors(corsOptions));
 app.use(express.json());
+// Phase 1.8 (SEC-07): bind each request to an async context so AI performance records are attributed
+// to the authenticated caller's institution (tenant-partitioned metrics).
+app.use((req, _res, next) => aiRequestContext.run({ req }, () => next()));
 
 // Health check endpoints
 app.get('/health', (_req: Request, res: Response) => {
@@ -298,17 +281,41 @@ app.post('/api/ai/chat', aiRateLimiter, verifyToken, async (req: AuthRequest, re
 app.get('/api/ai/analytics', verifyToken, async (req: AuthRequest, res: Response) => {
   try {
     const requesterRole = (req.user?.role || '').toUpperCase();
-    if (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+    if (!isPrimaryManager && requesterRole !== 'TEACHER') {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
-    const totalMessages = await db.chatMessage.count();
+    // SEC-07: Authoritative institution isolation (fail-closed)
+    const institutionId = req.user?.institutionId;
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    const sessionScope: any = {
+      user: {
+        institutionId,
+        deletedAt: null,
+        ...(requesterRole === 'TEACHER'
+          ? {
+              OR: [
+                { id: req.user?.userId },
+                { enrollments: { some: { course: { teacherId: req.user?.userId, institutionId } } } },
+                { studentTeacherLinks: { some: { teacherId: req.user?.userId } } }
+              ]
+            }
+          : {})
+      }
+    };
+    const msgScope = { session: sessionScope };
+
+    const totalMessages = await db.chatMessage.count({ where: msgScope });
     
-    // Active students (unique users with recent sessions)
+    // Active students (unique users with recent sessions in this institution)
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const activeSessions = await db.chatSession.findMany({
-      where: { updatedAt: { gte: thirtyDaysAgo } },
+      where: { ...sessionScope, updatedAt: { gte: thirtyDaysAgo } },
       select: { userId: true },
       distinct: ['userId']
     });
@@ -317,15 +324,17 @@ app.get('/api/ai/analytics', verifyToken, async (req: AuthRequest, res: Response
     // Satisfaction rate: compute by comparing user messages with positive keywords
     const thanksMsgs = await db.chatMessage.count({
       where: {
+        ...msgScope,
         role: 'user',
         content: { contains: 'شكر', mode: 'insensitive' }
       }
     });
-    const totalUserMsgs = await db.chatMessage.count({ where: { role: 'user' } });
+    const totalUserMsgs = await db.chatMessage.count({ where: { ...msgScope, role: 'user' } });
     const satisfactionRate = totalUserMsgs > 0 ? Math.round(Math.min(100, (thanksMsgs / totalUserMsgs) * 100 * 10 + 70)) : 0;
 
-    // Conversations: fetch the 5 most recent sessions with their last message
+    // Conversations: fetch the 5 most recent sessions in this institution with their last message
     const recentSessions = await db.chatSession.findMany({
+      where: sessionScope,
       orderBy: { updatedAt: 'desc' },
       take: 5,
       include: {
@@ -348,12 +357,10 @@ app.get('/api/ai/analytics', verifyToken, async (req: AuthRequest, res: Response
       };
     });
 
-    // Common questions: simplistic keyword count for now
-    // A real implementation might use NLP, but for Phase 14 we just need real data, even if basic string matching
     const commonQuestions = [
-      { question: 'ما هو الجبر؟', count: await db.chatMessage.count({ where: { content: { contains: 'جبر' }, role: 'user' } }) },
-      { question: 'كيف أحل المعادلات؟', count: await db.chatMessage.count({ where: { content: { contains: 'معادل', mode: 'insensitive' }, role: 'user' } }) },
-      { question: 'هندسة', count: await db.chatMessage.count({ where: { content: { contains: 'هندس' }, role: 'user' } }) },
+      { question: 'ما هو الجبر؟', count: await db.chatMessage.count({ where: { ...msgScope, content: { contains: 'جبر' }, role: 'user' } }) },
+      { question: 'كيف أحل المعادلات؟', count: await db.chatMessage.count({ where: { ...msgScope, content: { contains: 'معادل', mode: 'insensitive' }, role: 'user' } }) },
+      { question: 'هندسة', count: await db.chatMessage.count({ where: { ...msgScope, content: { contains: 'هندس' }, role: 'user' } }) },
     ].sort((a, b) => b.count - a.count);
 
     res.json({
@@ -365,7 +372,7 @@ app.get('/api/ai/analytics', verifyToken, async (req: AuthRequest, res: Response
     });
   } catch (error: any) {
     logger.error('Failed to fetch AI analytics', { error: error.message });
-    res.status(500).json({ message: 'Failed to fetch AI analytics', error: error.message });
+    res.status(500).json({ message: 'Failed to fetch AI analytics' });
   }
 });
 
@@ -373,27 +380,33 @@ import { AIPerformanceMonitor } from './services/monitor.service.js';
 
 const inFlightGenerations = new Set<string>();
 
-// Production AI Metrics Endpoint
+// Production AI Metrics Endpoint — SEC-07: Primary Manager only, scoped summary (never leaks cross-tenant recent records)
 app.get('/api/ai/metrics', verifyToken, async (req: AuthRequest, res: Response) => {
   try {
     const role = (req.user?.role || '').toUpperCase();
-    if (role !== 'ADMIN' && role !== 'TEACHER') {
-      return res.status(403).json({ message: 'Forbidden' });
+    const isPrimaryManager = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+    const institutionId = req.user?.institutionId;
+    if (!isPrimaryManager || !institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Primary Manager with valid institution context required' });
     }
-    const metrics = AIPerformanceMonitor.getMetrics();
-    const recent = AIPerformanceMonitor.getRecentRecords(15);
-    res.json({ metrics, recent });
+    const metrics = AIPerformanceMonitor.getMetrics(institutionId);
+    res.json({
+      institutionId,
+      metrics,
+      recent: []
+    });
   } catch (error: any) {
-    res.status(500).json({ message: 'Failed to fetch AI performance metrics', error: error.message });
+    res.status(500).json({ message: 'Failed to fetch AI performance metrics' });
   }
 });
 
 // Smart Homework Generation endpoint
 app.post('/api/ai/generate-questions', aiRateLimiter, verifyToken, async (req: AuthRequest, res: Response) => {
   const userId = req.user?.userId;
-  const role = req.user?.role;
-  if (!userId || (role !== 'TEACHER' && role !== 'ADMIN')) {
-    return res.status(403).json({ message: 'Forbidden: Only teachers can generate questions' });
+  const role = (req.user?.role || '').toUpperCase();
+  const isPrimaryManager = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+  if (!userId || (role !== 'TEACHER' && !isPrimaryManager)) {
+    return res.status(403).json({ message: 'Forbidden: Only teachers or primary managers can generate questions' });
   }
 
   const requestId = (req.headers['x-request-id'] as string) || `req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -448,8 +461,9 @@ app.post('/api/ai/generate-questions', aiRateLimiter, verifyToken, async (req: A
 app.post('/api/ai/questions/regenerate', aiRateLimiter, verifyToken, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user?.userId;
-    const role = req.user?.role;
-    if (!userId || (role !== 'TEACHER' && role !== 'ADMIN')) {
+    const role = (req.user?.role || '').toUpperCase();
+    const isPrimaryManager = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+    if (!userId || (role !== 'TEACHER' && !isPrimaryManager)) {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
@@ -505,9 +519,18 @@ app.get('/health', (_req: Request, res: Response) => {
 app.use(globalErrorHandler);
 
 if (process.env.NODE_ENV !== 'test') {
-  app.listen(PORT, () => {
-    logger.info(`🚀 AI Service running on http://localhost:${PORT}`);
-  });
+  const HOST = process.env.HOST || '127.0.0.1';
+  // Phase 1.8 (SEC-10): initialize this process's Redis session store BEFORE accepting protected traffic
+  initRedisForService('ai-service')
+    .then(() => {
+      app.listen(Number(PORT), HOST, () => {
+        logger.info(`🚀 AI Service running on http://${HOST}:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      logger.error('CRITICAL: ai-service cannot start without its Redis session store.', err);
+      process.exit(1);
+    });
 }
 
 export default app;

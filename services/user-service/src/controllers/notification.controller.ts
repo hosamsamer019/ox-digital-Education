@@ -150,9 +150,54 @@ export const createNotification = async (req: AuthRequest, res: Response) => {
     const validated = createNotificationSchema.parse(req.body);
     const targetUserId = validated.recipientId || validated.userId || requesterId;
 
-    // RBAC: Only Admin or Teacher can create notifications for other users
-    if (targetUserId !== requesterId && requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
-      return res.status(403).json({ message: 'Forbidden: Cannot create notifications for other users' });
+    // RBAC & SEC-07 Tenant Isolation: Only Primary Manager or Teacher can create notifications for other users in the SAME institution
+    if (targetUserId !== requesterId) {
+      const isPrimaryManager = (requesterRole === 'ADMIN' || requesterRole === 'PRIMARY_MANAGER') && req.user?.isPrimaryManager === true;
+      if (!isPrimaryManager && requesterRole !== 'TEACHER') {
+        return res.status(403).json({ message: 'Forbidden: Cannot create notifications for other users' });
+      }
+
+      const requesterInstitutionId = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+      if (!requesterInstitutionId) {
+        return res.status(403).json({ message: 'Forbidden: Missing institution context' });
+      }
+
+      const targetUser = await db.user.findFirst({
+        where: { id: targetUserId, institutionId: requesterInstitutionId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!targetUser) {
+        return res.status(403).json({ message: 'Forbidden: Target recipient not found in your institution' });
+      }
+
+      if (requesterRole === 'TEACHER') {
+        const hasTeacherLink = await db.user.findFirst({
+          where: {
+            id: targetUserId,
+            institutionId: requesterInstitutionId,
+            deletedAt: null,
+            OR: [
+              { enrollments: { some: { course: { teacherId: requesterId, institutionId: requesterInstitutionId } } } },
+              { studentTeacherLinks: { some: { teacherId: requesterId } } },
+              {
+                children: {
+                  some: {
+                    institutionId: requesterInstitutionId,
+                    OR: [
+                      { enrollments: { some: { course: { teacherId: requesterId, institutionId: requesterInstitutionId } } } },
+                      { studentTeacherLinks: { some: { teacherId: requesterId } } }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          select: { id: true }
+        });
+        if (!hasTeacherLink) {
+          return res.status(403).json({ message: 'Forbidden: Target recipient is not linked to your students' });
+        }
+      }
     }
 
     const notification = await db.notification.create({

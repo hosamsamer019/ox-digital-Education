@@ -1,5 +1,15 @@
+import { AsyncLocalStorage } from 'async_hooks';
+
+/**
+ * Phase 1.8 (SEC-07): per-request context so every performance record is attributed to the authenticated
+ * caller's institution (populated by verifyToken before any AI generation runs).
+ */
+export const aiRequestContext = new AsyncLocalStorage<{ req?: any }>();
+
 export interface AIPerformanceRecord {
   requestId: string;
+  /** Phase 1.8 (SEC-07): owning tenant; records without an institution are never exposed to tenants */
+  institutionId?: string | null;
   model: string;
   questionCount: number;
   promptTokens: number;
@@ -38,7 +48,12 @@ export class AIPerformanceMonitor {
   private static readonly MAX_RECORDS = 1000;
 
   static record(entry: AIPerformanceRecord) {
-    this.records.push(entry);
+    const ctxInstitutionId = aiRequestContext.getStore()?.req?.user?.institutionId;
+    const attributed: AIPerformanceRecord = {
+      ...entry,
+      institutionId: entry.institutionId ?? (typeof ctxInstitutionId === 'string' && ctxInstitutionId ? ctxInstitutionId : null),
+    };
+    this.records.push(attributed);
     if (this.records.length > this.MAX_RECORDS) {
       this.records.shift();
     }
@@ -53,8 +68,19 @@ export class AIPerformanceMonitor {
     );
   }
 
-  static getMetrics(): AIMetricsSummary {
-    const total = this.records.length;
+  /**
+   * Phase 1.8 (SEC-07): metrics are ALWAYS tenant-partitioned. A missing/blank institutionId returns an empty
+   * summary (fail closed) instead of platform-wide aggregates. There is no platform-wide role in this system.
+   */
+  static getMetrics(institutionId: string | null | undefined): AIMetricsSummary {
+    const scoped = typeof institutionId === 'string' && institutionId.trim()
+      ? this.records.filter(r => r.institutionId === institutionId)
+      : [];
+    return AIPerformanceMonitor.summarize(scoped);
+  }
+
+  private static summarize(records: AIPerformanceRecord[]): AIMetricsSummary {
+    const total = records.length;
     if (total === 0) {
       return {
         totalRequests: 0,
@@ -75,24 +101,24 @@ export class AIPerformanceMonitor {
       };
     }
 
-    const successes = this.records.filter(r => r.success);
-    const failures = this.records.filter(r => !r.success);
+    const successes = records.filter(r => r.success);
+    const failures = records.filter(r => !r.success);
     const totalQuestions = successes.reduce((acc, r) => acc + r.questionCount, 0);
-    const totalTokens = this.records.reduce((acc, r) => acc + r.totalTokens, 0);
-    const totalRetries = this.records.reduce((acc, r) => acc + r.retryCount, 0);
-    const totalFallbacks = this.records.filter(r => r.fallbackUsed).length;
+    const totalTokens = records.reduce((acc, r) => acc + r.totalTokens, 0);
+    const totalRetries = records.reduce((acc, r) => acc + r.retryCount, 0);
+    const totalFallbacks = records.filter(r => r.fallbackUsed).length;
 
-    const durations = this.records.map(r => r.totalDuration).sort((a, b) => a - b);
+    const durations = records.map(r => r.totalDuration).sort((a, b) => a - b);
     const p50 = durations[Math.floor(durations.length * 0.5)] || 0;
     const p95 = durations[Math.floor(durations.length * 0.95)] || 0;
     const p99 = durations[Math.floor(durations.length * 0.99)] || 0;
 
     const avgTotal = Math.round(durations.reduce((a, b) => a + b, 0) / total);
-    const avgModel = Math.round(this.records.reduce((acc, r) => acc + r.modelDuration, 0) / total);
-    const avgValidation = Math.round(this.records.reduce((acc, r) => acc + r.validationDuration, 0) / total);
+    const avgModel = Math.round(records.reduce((acc, r) => acc + r.modelDuration, 0) / total);
+    const avgValidation = Math.round(records.reduce((acc, r) => acc + r.validationDuration, 0) / total);
 
     const modelDistribution: Record<string, number> = {};
-    for (const r of this.records) {
+    for (const r of records) {
       modelDistribution[r.model] = (modelDistribution[r.model] || 0) + 1;
     }
 
@@ -115,7 +141,14 @@ export class AIPerformanceMonitor {
     };
   }
 
-  static getRecentRecords(limit = 20): AIPerformanceRecord[] {
-    return this.records.slice(-limit).reverse();
+  static getRecentRecords(institutionId: string | null | undefined, limit = 20): AIPerformanceRecord[] {
+    if (typeof institutionId !== 'string' || !institutionId.trim()) return [];
+    return this.records.filter(r => r.institutionId === institutionId).slice(-limit).reverse();
+  }
+
+  /** Test-only reset (guarded). */
+  static __resetForTesting() {
+    if (process.env.NODE_ENV !== 'test') throw new Error('Only available in tests');
+    this.records = [];
   }
 }

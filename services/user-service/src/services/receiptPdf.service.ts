@@ -340,15 +340,31 @@ export function generateReceiptPdfBuffer(
 }
 
 /**
+ * Validates receipt number segment and constructs a safe path inside baseDir
+ * to prevent path traversal attacks while preserving compatibility with existing files.
+ */
+export function resolveSafeReceiptPath(receiptNumber: string, storageBaseDir?: string): string {
+  const sanitized = String(receiptNumber || '').trim();
+  if (!sanitized || !/^[A-Za-z0-9_-]{1,80}$/.test(sanitized)) {
+    throw new Error('Invalid receipt number format');
+  }
+  const baseDir = path.resolve(storageBaseDir || path.resolve(process.cwd(), 'storage/receipts'));
+  const filePath = path.resolve(baseDir, `receipt-${sanitized}.pdf`);
+  const relative = path.relative(baseDir, filePath);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error('Receipt path traversal blocked');
+  }
+  return filePath;
+}
+
+/**
  * Retrieves previously persisted binary PDF receipt from disk if available
  */
 export function getPersistedReceiptPdf(
   receiptNumber: string,
   storageBaseDir?: string
 ): { buffer: Buffer; filePath: string; sha256Digest: string } | null {
-  const baseDir = storageBaseDir || path.resolve(process.cwd(), 'storage/receipts');
-  const fileName = `receipt-${receiptNumber}.pdf`;
-  const filePath = path.join(baseDir, fileName);
+  const filePath = resolveSafeReceiptPath(receiptNumber, storageBaseDir);
 
   if (fs.existsSync(filePath)) {
     const buffer = fs.readFileSync(filePath);
@@ -366,13 +382,12 @@ export async function persistReceiptPdf(
   receipt: ReceiptData,
   storageBaseDir?: string
 ): Promise<{ buffer: Buffer; filePath: string; sha256Digest: string }> {
-  const baseDir = storageBaseDir || path.resolve(process.cwd(), 'storage/receipts');
+  const baseDir = path.resolve(storageBaseDir || path.resolve(process.cwd(), 'storage/receipts'));
   if (!fs.existsSync(baseDir)) {
     fs.mkdirSync(baseDir, { recursive: true });
   }
 
-  const fileName = `receipt-${receipt.receiptNumber}.pdf`;
-  const filePath = path.join(baseDir, fileName);
+  const filePath = resolveSafeReceiptPath(receipt.receiptNumber, baseDir);
 
   // If already persisted, return existing immutable artifact
   if (fs.existsSync(filePath)) {

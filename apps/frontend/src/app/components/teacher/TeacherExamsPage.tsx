@@ -732,7 +732,7 @@ export default function TeacherExamsPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {exams.filter(e => e.status === 'منتهي').length === 0 && <p className={textSecondary}>{t('لا يوجد نتائج بعد.')}</p>}
             {exams.filter(e => e.status === 'منتهي').map((exam) => (
-              <button key={exam.id} onClick={() => toast.info(t('عرض تقرير النتيجة قيد التطوير'))} className={`p-4 rounded-xl border ${isDark ? 'border-gray-700 hover:bg-gray-700' : 'border-gray-200 hover:bg-gray-50'} text-right transition-colors`}>
+              <button key={exam.id} onClick={() => handleViewResults(exam.id)} className={`p-4 rounded-xl border ${isDark ? 'border-gray-700 hover:bg-gray-700' : 'border-gray-200 hover:bg-gray-50'} text-right transition-colors`}>
                 <h3 className={`font-semibold ${textPrimary}`}>{exam.title}</h3>
                 <p className={`text-sm ${textSecondary} mt-1`}>{exam.students} {t('طالب • متوسط:')} {exam.avgScore}{t('٪')}</p>
               </button>

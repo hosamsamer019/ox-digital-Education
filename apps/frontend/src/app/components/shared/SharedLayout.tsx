@@ -287,16 +287,59 @@ export default function SharedLayout({
             {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
 
-          {/* Search */}
+          {/* NF-08: Functional Quick-Navigation Search scoped strictly to current role's authorized menuItems */}
           <div className="flex-1 max-w-md relative hidden md:block">
             <Search className="absolute top-1/2 -translate-y-1/2 start-3 w-4 h-4 text-muted-foreground" />
             <input
               type="text"
+              data-testid="global-nav-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t('searchPlaceholder', 'ابحث في المنصة...')}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setSearchQuery('');
+              }}
+              placeholder={t('searchPlaceholder', 'ابحث في صفحات المنصة...')}
               className="w-full ps-10 pe-4 py-2 rounded-xl text-sm bg-muted text-foreground placeholder:text-muted-foreground border border-border focus:outline-hidden focus:ring-2 focus:ring-primary transition-all"
             />
+            {searchQuery.trim().length > 0 && (
+              <div
+                data-testid="global-nav-search-results"
+                className="absolute top-full mt-1.5 inset-x-0 bg-card border border-border rounded-xl shadow-lg z-50 max-h-64 overflow-y-auto py-1"
+              >
+                {(() => {
+                  const q = searchQuery.trim().toLowerCase();
+                  const matches = menuItems.filter((item) => {
+                    const label = (item.labelKey ? t(item.labelKey, item.label) : item.label).toLowerCase();
+                    return label.includes(q) || item.path.toLowerCase().includes(q);
+                  });
+                  if (matches.length === 0) {
+                    return (
+                      <div className="px-3 py-2.5 text-xs text-muted-foreground text-center">
+                        {t('لا توجد صفحات مطابقة لبحثك')}
+                      </div>
+                    );
+                  }
+                  return matches.map((item) => {
+                    const Icon = item.icon;
+                    const displayLabel = item.labelKey ? t(item.labelKey, item.label) : item.label;
+                    return (
+                      <button
+                        key={item.path}
+                        type="button"
+                        onClick={() => {
+                          navigate(item.path);
+                          setSearchQuery('');
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-foreground hover:bg-muted transition-colors text-start"
+                      >
+                        <Icon className="w-4 h-4 text-primary shrink-0" />
+                        <span className="truncate">{displayLabel}</span>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2 ms-auto">

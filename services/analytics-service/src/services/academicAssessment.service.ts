@@ -12,23 +12,31 @@ export * from './academicAssessment.calculator.js';
  */
 export async function getStudentAcademicAssessment(
   studentId: string,
-  options?: CalculationOptions
+  options?: CalculationOptions & { institutionId?: string | null }
 ): Promise<AcademicAssessmentResult> {
   if (!studentId) {
     return calculateAcademicAssessment([], options);
   }
 
-  // 1. Fetch ExamAttempts (include exam relation for questions and title)
+  const instId = options?.institutionId && options.institutionId.trim() ? options.institutionId.trim() : null;
+
+  // 1. Fetch ExamAttempts (scoped to institution when provided)
   const examAttempts = await db.examAttempt.findMany({
-    where: { studentId },
-    include: { exam: true },
+    where: {
+      studentId,
+      ...(instId ? { exam: { course: { institutionId: instId } } } : {})
+    },
+    include: { exam: { select: { id: true, title: true, totalPoints: true, courseId: true } } },
     orderBy: { createdAt: 'desc' }
   });
 
-  // 2. Fetch AssessmentAttempts (include assessment relation for totalPoints and title)
+  // 2. Fetch AssessmentAttempts (scoped to institution when provided)
   const assessmentAttempts = await db.assessmentAttempt.findMany({
-    where: { studentId },
-    include: { assessment: true },
+    where: {
+      studentId,
+      ...(instId ? { assessment: { course: { institutionId: instId } } } : {})
+    },
+    include: { assessment: { select: { id: true, title: true, totalPoints: true, courseId: true } } },
     orderBy: { createdAt: 'desc' }
   });
 

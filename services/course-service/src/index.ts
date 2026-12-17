@@ -13,8 +13,11 @@ import assessmentRoutes from './routes/assessment.routes.js';
 
 import http from 'http';
 import { Server } from 'socket.io';
-import { logger, globalErrorHandler, validateEnv, createCorsOptions, configureTrustProxy } from '@shared/utils';
+import { logger, globalErrorHandler, validateEnv, createCorsOptions, configureTrustProxy, initRedisForService } from '@shared/utils';
+import { verifyToken } from './middlewares/auth.middleware.js';
+import { serveAuthorizedAssessmentAsset } from './controllers/privateAsset.controller.js';
 import { setupRiskEngineJob } from './jobs/riskEngine.job.js';
+import { mountSecureUploads } from './middlewares/staticUploads.middleware.js';
 
 dotenv.config();
 validateEnv();
@@ -29,14 +32,18 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 app.use(cors(corsOptions));
-app.use(express.json());
-
-// Serve static uploads with cross-origin resource policy
-app.use('/uploads', express.static(path.join(process.cwd(), 'uploads'), {
-  setHeaders: (res) => {
-    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+// SEC-03: Preserve raw Buffer on req.rawBody for Stripe webhook signature verification without breaking JSON routes
+app.use(express.json({
+  verify: (req: any, _res, buf) => {
+    req.rawBody = buf;
   }
 }));
+
+// SEC-05 / Phase 1.8: Private assessment assets are served EXCLUSIVELY through the authorization-aware controller.
+// The public static handler decides on RESOLVED + REAL filesystem paths and can never reach private directories
+// (closes the /uploads/./assessment-assets/<uuid> and %2e normalization bypass found in Phase 1.7).
+const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+mountSecureUploads(app, uploadsRoot, [verifyToken as any, serveAuthorizedAssessmentAsset as any]);
 
 // Mount Routes
 app.use('/api/courses', courseRoutes);
@@ -66,60 +73,11 @@ export const io = new Server(server, {
 });
 setIO(io);
 
-import jwt from 'jsonwebtoken';
-import { db } from '../../../packages/database/src/index.js';
+import { socketAuthMiddleware } from './socketAuth.js';
 
-io.use(async (socket, next) => {
-  const token = socket.handshake.auth?.token;
-  if (!token) return next(new Error('Authentication error'));
-  
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as any;
-    socket.data.user = decoded;
-    const resolvedUserId = decoded.userId || decoded.id;
-    const userRole = (decoded.role || '').toUpperCase();
-
-    // Always join own user room for targeted individual notifications
-    if (resolvedUserId) {
-      socket.join(`user:${resolvedUserId}`);
-    }
-    
-    // Scoped Admin & Primary Manager namespace: strictly scoped by institution/branch to prevent cross-tenant data leakage.
-    // NOTE: Global 'admin' room and unissued SUPER_ADMIN/isPlatformSuperAdmin claims are removed (fail-closed).
-    if (userRole === 'ADMIN' || userRole === 'PRIMARY_MANAGER') {
-      if (decoded.institutionId) {
-        socket.join(`institution:${decoded.institutionId}:admin`);
-        if (decoded.branchId) {
-          socket.join(`branch:${decoded.branchId}:admin`);
-        }
-      } else {
-        // FAIL-CLOSED: Admin/manager without institutionId is strictly confined to user:${resolvedUserId}
-        logger.warn(`[Socket Security] User ${resolvedUserId} (${userRole}) lacks institutionId; tenant admin room access denied.`);
-      }
-    }
-    
-    // Teacher namespace: strictly private teacher room + owned course rooms (NO global 'teachers' broadcast room)
-    if (userRole === 'TEACHER') {
-      if (resolvedUserId) {
-        socket.join(`teacher:${resolvedUserId}`);
-        const courses = await db.course.findMany({ where: { teacherId: resolvedUserId }, select: { id: true } });
-        courses.forEach(c => socket.join(`course:${c.id}`));
-      }
-    }
-    
-    // Student & Parent namespace
-    if (userRole.includes('STUDENT') || userRole === 'PARENT') {
-      if (resolvedUserId) {
-        const enrollments = await db.courseEnrollment.findMany({ where: { studentId: resolvedUserId }, select: { courseId: true } });
-        enrollments.forEach(e => socket.join(`course:${e.courseId}`));
-      }
-    }
-    
-    next();
-  } catch (err) {
-    next(new Error('Authentication error'));
-  }
-});
+// Phase 1.8: Socket.IO handshake auth (session revocation fail-closed, authoritative account state,
+// mustChangePassword, institution-scoped rooms) lives in socketAuth.ts so it is behaviorally testable.
+io.use(socketAuthMiddleware);
 
 io.on('connection', (socket) => {
   logger.info(`🔌 Client connected to Course Socket: ${socket.id} (User: ${socket.data.user?.userId})`);
@@ -132,11 +90,21 @@ import { startDriveIngestionRecoveryScheduler, stopDriveIngestionRecoverySchedul
 import { getVideoQueue, closeVideoQueue } from './controllers/upload.controller.js';
 
 if (process.env.NODE_ENV !== 'test') {
-  server.listen(PORT, () => {
-    logger.info(`🚀 Course Service (w/ Socket.IO) running on http://localhost:${PORT}`);
-    setupRiskEngineJob().catch(console.error);
-    startDriveIngestionRecoveryScheduler(getVideoQueue(), 60000);
-  });
+  const HOST = process.env.HOST || '127.0.0.1';
+  // Phase 1.8 (SEC-10): initialize THIS process's Redis session store BEFORE accepting HTTP/Socket.IO traffic,
+  // so revocations written by auth-service are enforced here (no isolated in-memory fallback when Redis is configured).
+  initRedisForService('course-service')
+    .then(() => {
+      server.listen(Number(PORT), HOST, () => {
+        logger.info(`🚀 Course Service (w/ Socket.IO) running on http://${HOST}:${PORT}`);
+        setupRiskEngineJob().catch(console.error);
+        startDriveIngestionRecoveryScheduler(getVideoQueue(), 60000);
+      });
+    })
+    .catch((err) => {
+      logger.error('CRITICAL: course-service cannot start without its Redis session store.', err);
+      process.exit(1);
+    });
 }
 
 const handleShutdown = async (signal: string) => {

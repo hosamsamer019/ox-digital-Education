@@ -50,14 +50,17 @@ export const createCashbox = async (req: AuthRequest, res: Response) => {
   try {
     const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
     const defaultBranchId = req.user?.branchId || req.tenantContext?.branchId;
-    const userRole = (req.user?.role || '').toUpperCase();
 
     if (!institutionId) {
       return res.status(401).json({ message: 'Unauthorized: Missing tenant identity' });
     }
 
-    if (userRole !== 'ACCOUNTANT' && !isAuthorizedPrimaryManager(req.user)) {
-      return res.status(403).json({ message: 'Forbidden: Insufficient permissions to create cashbox' });
+    if (!isAuthorizedPrimaryManager(req.user)) {
+      return res.status(403).json({
+        success: false,
+        error: 'MANAGER_REQUIRED',
+        message: 'Forbidden: Only the Primary Manager can create cashboxes.'
+      });
     }
 
     const { code, name, branchId, currency = 'EGP', assignedCashierId } = req.body;
@@ -66,33 +69,38 @@ export const createCashbox = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'Cashbox code and name are required' });
     }
 
-    // Critical Fix C: Strict branch scoping for Accountants
-    if (userRole === 'ACCOUNTANT') {
-      const accountantBranchId = req.user?.branchId;
-      if (!accountantBranchId) {
-        return res.status(403).json({
-          success: false,
-          error: 'ACCOUNTANT_BRANCH_UNASSIGNED',
-          message: 'Forbidden: Accountant is not assigned to any branch.'
-        });
-      }
-      if (branchId && branchId !== accountantBranchId) {
-        return res.status(403).json({
-          success: false,
-          error: 'CROSS_BRANCH_ACCESS_DENIED',
-          message: 'Forbidden: Accountants cannot create cashboxes for other branches.'
-        });
-      }
-    }
-
-    const targetBranchId = userRole === 'ACCOUNTANT'
-      ? (req.user?.branchId as string)
-      : (branchId || defaultBranchId || (await db.branch.findFirst({
-          where: { institutionId: institutionId as string, isDefault: true }
-        }))?.id);
+    const targetBranchId = branchId || defaultBranchId || (await db.branch.findFirst({
+      where: { institutionId: institutionId as string, isDefault: true }
+    }))?.id;
 
     if (!targetBranchId) {
       return res.status(400).json({ message: 'Valid branchId required to create cashbox' });
+    }
+
+    const verifiedBranch = await db.branch.findFirst({
+      where: { id: targetBranchId, institutionId: institutionId as string },
+      select: { id: true }
+    });
+    if (!verifiedBranch) {
+      return res.status(403).json({
+        success: false,
+        error: 'INVALID_BRANCH_SCOPE',
+        message: 'Forbidden: Target branch does not belong to your institution.'
+      });
+    }
+
+    if (assignedCashierId) {
+      const verifiedCashier = await db.user.findFirst({
+        where: { id: assignedCashierId, institutionId: institutionId as string, deletedAt: null },
+        select: { id: true }
+      });
+      if (!verifiedCashier) {
+        return res.status(403).json({
+          success: false,
+          error: 'INVALID_CASHIER_SCOPE',
+          message: 'Forbidden: Assigned cashier does not belong to your institution.'
+        });
+      }
     }
 
     const existing = await db.cashbox.findFirst({

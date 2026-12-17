@@ -1,6 +1,6 @@
 import { useLanguage, t } from '../../contexts/LanguageContext';
-import { useState, useEffect } from 'react';
-import { Bot, MessageCircle, TrendingUp } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { MessageCircle, TrendingUp, RefreshCw } from 'lucide-react';
 import { aiService } from '../../services/ai.service';
 
 export default function ChatbotManagementPage() {
@@ -8,7 +8,8 @@ export default function ChatbotManagementPage() {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
 
-  useEffect(() => {
+  const loadAnalytics = useCallback(() => {
+    setLoading(true);
     aiService.getAnalytics()
       .then(res => {
         setData(res.data);
@@ -18,6 +19,10 @@ export default function ChatbotManagementPage() {
       })
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    loadAnalytics();
+  }, [loadAnalytics]);
 
   const stats = [
     { label: 'إجمالي الرسائل', value: data?.totalMessages || 0 },
@@ -30,9 +35,21 @@ export default function ChatbotManagementPage() {
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">{t('إدارة المساعد الذكي')}</h1>
-        <p className="text-gray-600 dark:text-gray-400">{t('مراقبة وإدارة المحادثات مع المساعد الذكي')}</p>
+      <div className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">{t('إدارة المساعد الذكي')}</h1>
+          <p className="text-gray-600 dark:text-gray-400">{t('مراقبة وإدارة المحادثات مع المساعد الذكي')}</p>
+        </div>
+        <button
+          type="button"
+          data-testid="refresh-chatbot-analytics-btn"
+          onClick={loadAnalytics}
+          disabled={loading}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-700 text-sm font-medium hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50"
+        >
+          <RefreshCw className="w-4 h-4" />
+          {t('تحديث الإحصاءات')}
+        </button>
       </div>
 
       {loading ? (
@@ -82,7 +99,9 @@ export default function ChatbotManagementPage() {
           </div>
 
           <div className="space-y-4">
-            {commonQuestions.map((q: any, idx: number) => (
+            {commonQuestions.length === 0 ? (
+              <p className="text-sm text-gray-500 dark:text-gray-400">{t('لا توجد أسئلة شائعة مسجلة حتى الآن.')}</p>
+            ) : commonQuestions.map((q: any, idx: number) => (
               <div key={idx} className="flex items-center justify-between p-4 bg-purple-50 dark:bg-purple-900/30 border border-purple-100 dark:border-purple-800 rounded-lg">
                 <div className="flex-1">
                   <p className="font-medium text-gray-900 dark:text-white">{q.question}</p>
@@ -95,9 +114,12 @@ export default function ChatbotManagementPage() {
             ))}
           </div>
 
-          <button className="w-full mt-6 bg-purple-600 text-white py-3 rounded-lg hover:bg-purple-700 transition-colors">
-            {t('إدارة قاعدة المعرفة')}
-          </button>
+          <div
+            data-testid="chatbot-kb-notice"
+            className="mt-6 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300"
+          >
+            {t('تعديل قاعدة المعرفة المخصصة غير مفعّل في هذا الإصدار؛ تعرض هذه الصفحة إحصاءات ومحادثات المساعد الذكي للقراءة والمتابعة فقط.')}
+          </div>
         </div>
       </div>
       </>

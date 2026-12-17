@@ -1,0 +1,118 @@
+﻿# Phase 2.0 Final Git Status
+# Generated: 2026-12-16T20:00:57.1924670+02:00
+REMOTE=https://github.com/hosamsamer019/ox-digital-Education.git
+BRANCH=main
+HEAD=596513b64e7ee6c135cb331f0e43a3af77283865
+
+## git status --short --branch
+## main...origin/main
+ M apps/frontend/src/app/App.tsx
+M  apps/frontend/src/app/components/accountant/AccountantHomePage.tsx
+ M apps/frontend/src/app/components/accountant/AccountantReportsPage.tsx
+M  apps/frontend/src/app/components/accountant/CollectionDeskPage.tsx
+M  apps/frontend/src/app/components/accountant/StudentSubLedgersPage.tsx
+M  apps/frontend/src/app/components/accountant/TeacherEvidencePage.tsx
+ M apps/frontend/src/app/components/admin/AdminDashboard.tsx
+ M apps/frontend/src/app/components/admin/ChatbotManagementPage.tsx
+ M apps/frontend/src/app/components/admin/RiskDetectionPage.tsx
+ M apps/frontend/src/app/components/auth/FinancialRestrictedPage.tsx
+ M apps/frontend/src/app/components/auth/ProtectedRoute.tsx
+ M apps/frontend/src/app/components/parent/ParentDashboard.tsx
+ M apps/frontend/src/app/components/shared/SharedLayout.tsx
+ M apps/frontend/src/app/components/student-center/CourseDetailsPage.tsx
+ M apps/frontend/src/app/components/student-center/StudentCenterDashboard.tsx
+ M apps/frontend/src/app/components/student-online/CourseDetailsPage.tsx
+ M apps/frontend/src/app/components/student-online/StudentOnlineDashboard.tsx
+ M apps/frontend/src/app/components/teacher/TeacherDashboard.tsx
+ M apps/frontend/src/app/components/teacher/TeacherExamsPage.tsx
+M  apps/frontend/src/app/components/teacher/TeacherIncomePage.tsx
+M  apps/frontend/src/app/services/brdSubscription.service.ts
+A  apps/frontend/src/app/test/Phase1FinancialUiRemediation.test.tsx
+ M apps/frontend/vite.config.ts
+ M docker-compose.yml
+ M packages/database/prisma/schema.prisma
+ M packages/database/src/index.ts
+ M packages/shared/src/redis.ts
+ M services/ai-service/src/index.ts
+MM services/ai-service/src/middlewares/auth.middleware.ts
+ M services/ai-service/src/services/monitor.service.ts
+A  services/ai-service/test/phase1_ai_access.test.ts
+ M services/analytics-service/src/controllers/analytics.controller.ts
+ M services/analytics-service/src/controllers/stripe.webhook.ts
+ M services/analytics-service/src/index.ts
+ M services/analytics-service/src/middlewares/auth.middleware.ts
+ M services/analytics-service/src/routes/analytics.routes.ts
+ M services/analytics-service/src/services/academicAssessment.service.ts
+ M services/auth-service/src/controllers/auth.controller.ts
+ M services/auth-service/src/index.ts
+ M services/auth-service/src/middlewares/auth.middleware.ts
+A  services/course-service/phase1_assessment_access.test.ts
+A  services/course-service/phase1_teacher_scoped_access.test.ts
+MM services/course-service/src/controllers/assessment.controller.ts
+ M services/course-service/src/controllers/course.controller.ts
+ M services/course-service/src/controllers/exam.controller.ts
+ M services/course-service/src/controllers/homework.controller.ts
+ M services/course-service/src/controllers/payment.controller.ts
+ M services/course-service/src/controllers/question.controller.ts
+ M services/course-service/src/index.ts
+MM services/course-service/src/middlewares/auth.middleware.ts
+ M services/course-service/src/middlewares/upload.middleware.ts
+MM services/course-service/src/routes/assessment.routes.ts
+ M services/course-service/src/routes/course.routes.ts
+ M services/course-service/src/routes/exam.routes.ts
+ M services/course-service/src/routes/homework.routes.ts
+ M services/course-service/src/services/payment/fawry.provider.ts
+ M services/course-service/src/services/payment/index.ts
+ M services/course-service/src/services/payment/payment.interface.ts
+ M services/course-service/src/services/payment/paymob.provider.ts
+ M services/course-service/src/services/payment/stripe.provider.ts
+ M services/course-service/src/services/storage.adapter.ts
+ M services/course-service/src/services/videoToken.service.ts
+M  services/course-service/src/utils/enrollment.ts
+M  services/user-service/src/controllers/accounting/accessControl.controller.ts
+M  services/user-service/src/controllers/accounting/cashbox.controller.ts
+M  services/user-service/src/controllers/accounting/collections.controller.ts
+M  services/user-service/src/controllers/accounting/expenses.controller.ts
+M  services/user-service/src/controllers/accounting/pricing.controller.ts
+M  services/user-service/src/controllers/accounting/receipts.controller.ts
+M  services/user-service/src/controllers/brdSubscription.controller.ts
+ M services/user-service/src/controllers/notification.controller.ts
+MM services/user-service/src/controllers/user.controller.ts
+ M services/user-service/src/index.ts
+M  services/user-service/src/jobs/brdDailyLock.scheduler.ts
+ M services/user-service/src/middlewares/auth.middleware.ts
+M  services/user-service/src/routes/accounting.routes.ts
+M  services/user-service/src/routes/brdSubscription.routes.ts
+ M services/user-service/src/routes/user.routes.ts
+M  services/user-service/src/services/receiptPdf.service.ts
+A  services/user-service/test/phase1_financial_security.test.ts
+ M "start server.bat"
+ M stop_server.bat
+?? apps/frontend/src/app/components/parent/ParentOfflineRecordsPage.tsx
+?? apps/frontend/src/app/components/student-shared/BrdUnifiedLecturePage.tsx
+?? apps/frontend/src/app/components/student-shared/StudentOfflineRecordsPage.tsx
+?? apps/frontend/src/app/components/teacher/TeacherBrdContentManagerPage.tsx
+?? apps/frontend/src/app/components/teacher/TeacherCenterTrackingPage.tsx
+?? apps/frontend/src/app/services/brdEducation.service.ts
+?? apps/frontend/src/app/test/BrdFr01Fr09Frontend.test.tsx
+?? apps/frontend/src/app/test/Phase20StabilityAndUiRepair.test.tsx
+?? audit-results/
+?? services/ai-service/src/config/
+?? services/ai-service/test/phase1_8_metrics_env_and_redis.test.ts
+?? services/ai-service/test/sec07_ai_analytics_isolation.test.ts
+?? services/analytics-service/test/
+?? services/auth-service/test/
+?? services/course-service/brd_fr01_fr09_acceptance.test.ts
+?? services/course-service/phase1_10_security_closure.test.ts
+?? services/course-service/phase1_12_payment_and_enrollment_fixes.test.ts
+?? services/course-service/phase1_18_security_and_brd_closure.test.ts
+?? services/course-service/phase1_6_security_closure.test.ts
+?? services/course-service/phase1_8_security_remediation.test.ts
+?? services/course-service/phase2_0_stability_and_low_fixes.test.ts
+?? services/course-service/sec02_sec03_sec04_sec05_sec07_course_security.test.ts
+?? services/course-service/src/controllers/brdEducation.controller.ts
+?? services/course-service/src/controllers/privateAsset.controller.ts
+?? services/course-service/src/middlewares/staticUploads.middleware.ts
+?? services/course-service/src/socketAuth.ts
+?? services/user-service/test/phase1_8_parent_redis_and_scripts.test.ts
+?? services/user-service/test/sec04_sec06_sec07_sec10_user_security.test.ts

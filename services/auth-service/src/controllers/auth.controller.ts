@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { db } from '../../../../packages/database/src/index.js';
 import { sendEmail, buildPasswordResetEmail } from '../services/email.service.js';
-import { isValidAcademicProfile, blocklistToken, isTokenBlocklisted, setPasswordResetToken, getPasswordResetEmail, deletePasswordResetToken } from '@shared/utils';
+import { isValidAcademicProfile, blocklistToken, isTokenBlocklisted, claimTokenJtiOnce, assertSessionStoreAvailable, isSessionStoreUnavailableError, setPasswordResetToken, getPasswordResetEmail, deletePasswordResetToken, revokeAllUserSessions, isSessionRevokedForUser } from '@shared/utils';
 
 export const registerSchema = z.object({
   name: z.string().min(2),
@@ -116,15 +116,18 @@ export const login = async (req: Request, res: Response) => {
       throw new Error('FATAL ERROR: JWT_SECRET or REFRESH_TOKEN_SECRET is not defined');
     }
 
-    // Short-lived access token (15 minutes)
+    // Short-lived access token (15 minutes) with unique JTI for per-session logout revocation (Phase 1.13 M4)
+    const accessJti = crypto.randomUUID();
     const token = jwt.sign(
       { 
         userId: user.id, 
+        jti: accessJti,
         role: user.role, 
         email: user.email, 
         institutionId: user.institutionId, 
         branchId: user.branchId,
-        isPrimaryManager: Boolean(user.isPrimaryManager)
+        isPrimaryManager: Boolean(user.isPrimaryManager),
+        mustChangePassword: Boolean((user as any).mustChangePassword)
       },
       process.env.JWT_SECRET,
       { expiresIn: '15m' }
@@ -167,7 +170,7 @@ export const login = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     console.error('🔥 CRITICAL LOGIN ERROR:', error.message);
-    res.status(500).json({ message: 'Internal server error', detail: error.message });
+    res.status(500).json({ message: 'Internal server error' });
   }
 };
 
@@ -216,55 +219,97 @@ export const getMe = async (req: any, res: Response) => {
 export const logout = async (req: Request, res: Response) => {
   try {
     const token = req.cookies?.refreshToken;
+    const legacyUsersToRevoke = new Set<string>();
     if (token && process.env.REFRESH_TOKEN_SECRET) {
+      let decoded: any = null;
       try {
-        const decoded: any = jwt.verify(token, process.env.REFRESH_TOKEN_SECRET);
-        if (decoded?.jti) {
-          const remainingSecs = Math.max(60, Math.floor(((decoded.exp || 0) * 1000 - Date.now()) / 1000));
-          await blocklistToken(decoded.jti, remainingSecs);
-        }
+        decoded = jwt.verify(token, process.env.REFRESH_TOKEN_SECRET);
       } catch {
-        // Token already invalid or expired
+        // Token already invalid or expired — no revocation needed
+      }
+      // Phase 1.10 (SEC-10): NEVER swallow SessionStoreUnavailableError; fail closed with 503
+      if (decoded?.jti) {
+        const remainingSecs = Math.max(60, Math.floor(((decoded.exp || 0) * 1000 - Date.now()) / 1000));
+        await blocklistToken(decoded.jti, remainingSecs);
       }
     }
+    // Phase 1.13 (M4): Blocklist the exact logged-out access token's JTI (avoiding same-second relogin race & multi-device blast);
+    // fall back to user-level revocation ONLY for legacy access tokens lacking a jti.
+    const accessToken = req.headers?.authorization?.split(' ')[1] || req.cookies?.token;
+    if (accessToken && process.env.JWT_SECRET) {
+      let decodedAccess: any = null;
+      try {
+        decodedAccess = jwt.verify(accessToken, process.env.JWT_SECRET);
+      } catch {
+        // Access token already expired/invalid
+      }
+      if (decodedAccess?.jti) {
+        const remainingSecs = Math.max(60, Math.floor(((decodedAccess.exp || 0) * 1000 - Date.now()) / 1000));
+        await blocklistToken(decodedAccess.jti, remainingSecs);
+      } else {
+        const accessUserId = decodedAccess?.userId || decodedAccess?.id;
+        if (accessUserId) {
+          legacyUsersToRevoke.add(String(accessUserId));
+        }
+      }
+    }
+    for (const uid of legacyUsersToRevoke) {
+      await revokeAllUserSessions(uid);
+    }
+    res.clearCookie('refreshToken');
+    return res.json({ message: 'Logged out successfully' });
   } catch (err) {
+    if (isSessionStoreUnavailableError(err)) {
+      return res.status(503).json({
+        message: 'Session revocation service is temporarily unavailable. Please retry logout.',
+        code: 'SESSION_STORE_UNAVAILABLE'
+      });
+    }
     console.error('Logout token blocklist error:', err);
+    return res.status(500).json({ message: 'Failed to complete logout' });
   }
-  res.clearCookie('refreshToken');
-  res.json({ message: 'Logged out successfully' });
 };
 
 export const refreshToken = async (req: Request, res: Response) => {
   try {
     const token = req.cookies?.refreshToken;
-    if (!token) return res.status(401).json({ message: 'No refresh token' });
+    if (!token) return res.status(401).json({ message: 'Invalid refresh token' });
 
     if (!process.env.JWT_SECRET || !process.env.REFRESH_TOKEN_SECRET) {
       throw new Error('FATAL ERROR: Secrets not defined');
     }
 
     const decoded: any = jwt.verify(token, process.env.REFRESH_TOKEN_SECRET);
-    if (!decoded?.userId) return res.status(401).json({ message: 'Invalid token' });
+    // Phase 1.10 adversarial fix: require both userId AND jti so missing jti can never bypass atomic rotation
+    if (!decoded?.userId || !decoded?.jti) return res.status(401).json({ message: 'Invalid refresh token' });
 
-    // Check if token JTI is blocklisted in Redis
-    if (decoded.jti && (await isTokenBlocklisted(decoded.jti))) {
+    // SEC-10: Reject refresh tokens issued before user-level session revocation (e.g., password reset)
+    if (await isSessionRevokedForUser(decoded.userId, decoded.iat)) {
       res.clearCookie('refreshToken');
-      return res.status(401).json({ message: 'Refresh token has been revoked' });
+      return res.status(401).json({ message: 'Invalid refresh token' });
+    }
+
+    // Phase 1.10 (SEC-10): Atomically claim the refresh token JTI via SET NX EX before issuing a new token
+    // so concurrent replay attempts with the same refresh token can NEVER both succeed.
+    const remainingSecs = Math.max(60, Math.floor(((decoded.exp || 0) * 1000 - Date.now()) / 1000));
+    const claimed = await claimTokenJtiOnce(decoded.jti, remainingSecs);
+    if (!claimed) {
+      res.clearCookie('refreshToken');
+      return res.status(401).json({ message: 'Invalid refresh token' });
     }
 
     const user = await db.user.findUnique({ where: { id: decoded.userId } });
-    if (!user) return res.status(401).json({ message: 'User not found' });
-    if ((user as any).deletedAt) return res.status(401).json({ message: 'الحساب معطل أو محذوف' });
-
-    // Invalidate old JTI upon rotation
-    if (decoded.jti) {
-      const remainingSecs = Math.max(60, Math.floor(((decoded.exp || 0) * 1000 - Date.now()) / 1000));
-      await blocklistToken(decoded.jti, remainingSecs);
+    // Uniform 401 message so callers cannot enumerate whether a user or session exists
+    if (!user || (user as any).deletedAt) {
+      res.clearCookie('refreshToken');
+      return res.status(401).json({ message: 'Invalid refresh token' });
     }
 
+    const newAccessJti = crypto.randomUUID();
     const newToken = jwt.sign(
       {
         userId: user.id,
+        jti: newAccessJti,
         role: user.role,
         email: user.email,
         institutionId: (user as any).institutionId || null,
@@ -290,9 +335,16 @@ export const refreshToken = async (req: Request, res: Response) => {
       maxAge: 7 * 24 * 60 * 60 * 1000
     });
 
-    res.json({ token: newToken, mustChangePassword: Boolean((user as any).mustChangePassword) });
+    return res.json({ token: newToken, mustChangePassword: Boolean((user as any).mustChangePassword) });
   } catch (error) {
-    res.status(401).json({ message: 'Invalid refresh token' });
+    // Phase 1.10 (SEC-10): Surface Redis outage explicitly as 503 fail-closed (never 401 or 200)
+    if (isSessionStoreUnavailableError(error)) {
+      return res.status(503).json({
+        message: 'Authentication temporarily unavailable. Please retry shortly.',
+        code: 'SESSION_STORE_UNAVAILABLE'
+      });
+    }
+    return res.status(401).json({ message: 'Invalid refresh token' });
   }
 };
 
@@ -307,7 +359,7 @@ export const forgotPassword = async (req: Request, res: Response) => {
     const user = await db.user.findUnique({ where: { email } });
 
     // Always respond 200 — prevents email enumeration attacks
-    if (!user) {
+    if (!user || (user as any).deletedAt) {
       return res.json({ message: 'If that email exists, a reset link has been sent.' });
     }
 
@@ -352,23 +404,34 @@ export const resetPassword = async (req: Request, res: Response) => {
     }
 
     const user = await db.user.findUnique({ where: { email } });
-    if (!user) {
-      return res.status(400).json({ message: 'User not found.' });
+    if (!user || (user as any).deletedAt) {
+      await deletePasswordResetToken(tokenHash);
+      return res.status(400).json({ message: 'Account is unavailable or deleted.' });
     }
+
+    // Phase 1.10 (SEC-10): Pre-flight check that the revocation store is available BEFORE mutating PostgreSQL
+    assertSessionStoreAvailable('password reset session revocation');
 
     const hashedPassword = await bcrypt.hash(password, 10);
     await db.user.update({
       where: { id: user.id },
-      data: { password: hashedPassword }
+      data: { password: hashedPassword, mustChangePassword: false } as any
     });
 
-    // Invalidate the token after single use
+    // Invalidate the token after single use AND revoke all existing user sessions/refresh tokens (SEC-10)
     await deletePasswordResetToken(tokenHash);
+    await revokeAllUserSessions(user.id);
 
     res.json({ message: 'Password reset successful. You can now log in.' });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ errors: error.errors });
+    }
+    if (isSessionStoreUnavailableError(error)) {
+      return res.status(503).json({
+        message: 'Session revocation service is temporarily unavailable. Please retry.',
+        code: 'SESSION_STORE_UNAVAILABLE'
+      });
     }
     console.error('resetPassword error:', error);
     res.status(500).json({ message: 'Internal server error' });
@@ -532,6 +595,9 @@ export const changePassword = async (req: any, res: Response) => {
       return res.status(400).json({ message: 'كلمة المرور الجديدة يجب أن تكون مختلفة عن كلمة المرور الحالية' });
     }
 
+    // Phase 1.10 (SEC-10): Pre-flight check that the revocation store is available BEFORE mutating PostgreSQL
+    assertSessionStoreAvailable('password change session revocation');
+
     const hashedPassword = await bcrypt.hash(newPassword, 10);
 
     const updatedUser = await db.user.update({
@@ -542,6 +608,8 @@ export const changePassword = async (req: any, res: Response) => {
       }
     });
 
+    // SEC-10: Revoke ALL prior sessions/refresh tokens across all devices before issuing fresh post-change token
+    const revokedAtSec = await revokeAllUserSessions(updatedUser.id);
     const freshToken = jwt.sign(
       {
         userId: updatedUser.id,
@@ -550,28 +618,26 @@ export const changePassword = async (req: any, res: Response) => {
         institutionId: (updatedUser as any).institutionId || null,
         branchId: (updatedUser as any).branchId || null,
         isPrimaryManager: Boolean((updatedUser as any).isPrimaryManager),
-        mustChangePassword: false
+        mustChangePassword: false,
+        iat: revokedAtSec + 1
       },
       process.env.JWT_SECRET as string,
       { expiresIn: '15m' }
     );
 
-    // Invalidate refresh token session in Redis / JTI if present
-    try {
-      const token = req.cookies?.refreshToken;
-      if (token && process.env.REFRESH_TOKEN_SECRET) {
-        try {
-          const decoded: any = jwt.verify(token, process.env.REFRESH_TOKEN_SECRET);
-          if (decoded?.jti) {
-            const remainingSecs = Math.max(60, Math.floor(((decoded.exp || 0) * 1000 - Date.now()) / 1000));
-            await blocklistToken(decoded.jti, remainingSecs);
-          }
-        } catch {
-          // Token already invalid or expired
-        }
+    // Invalidate refresh token session in Redis / JTI if present (never swallow SessionStoreUnavailableError)
+    const cookieToken = req.cookies?.refreshToken;
+    if (cookieToken && process.env.REFRESH_TOKEN_SECRET) {
+      let decodedCookie: any = null;
+      try {
+        decodedCookie = jwt.verify(cookieToken, process.env.REFRESH_TOKEN_SECRET);
+      } catch {
+        // Token already invalid or expired
       }
-    } catch (err) {
-      console.error('Password change token blocklist error:', err);
+      if (decodedCookie?.jti) {
+        const remainingSecs = Math.max(60, Math.floor(((decodedCookie.exp || 0) * 1000 - Date.now()) / 1000));
+        await blocklistToken(decodedCookie.jti, remainingSecs);
+      }
     }
 
     res.clearCookie('refreshToken');
@@ -592,6 +658,12 @@ export const changePassword = async (req: any, res: Response) => {
   } catch (error: any) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ errors: error.errors });
+    }
+    if (isSessionStoreUnavailableError(error)) {
+      return res.status(503).json({
+        message: 'Session revocation service is temporarily unavailable. Please retry.',
+        code: 'SESSION_STORE_UNAVAILABLE'
+      });
     }
     console.error('changePassword error:', error);
     return res.status(500).json({ message: 'حدث خطأ في الخادم أثناء تغيير كلمة المرور' });
@@ -701,58 +773,116 @@ export const acceptInvitation = async (req: Request, res: Response) => {
 
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
+    const now = new Date();
 
-    // Atomic transaction for invitation acceptance and primary manager binding
-    const result = await db.$transaction(async (tx) => {
-      // Find or create user
-      let user = await tx.user.findUnique({
-        where: { email: invitation.email.toLowerCase().trim() }
-      });
-
-      if (user) {
-        user = await tx.user.update({
-          where: { id: user.id },
+    // SEC-09: Atomic transaction with conditional updateMany to eliminate TOCTOU race
+    // and assign canonical Primary Manager role (ADMIN + isPrimaryManager: true) accepted by login()
+    let result: any;
+    try {
+      result = await db.$transaction(async (tx) => {
+        // 1. Atomically consume PENDING, unexpired invitation first
+        const invClaim = await (tx as any).primaryManagerInvitation.updateMany({
+          where: {
+            id: invitation.id,
+            status: 'PENDING',
+            expiresAt: { gt: now }
+          },
           data: {
-            name,
-            password: hashedPassword,
-            role: 'PRIMARY_MANAGER' as any,
-            isPrimaryManager: true,
-            institutionId: invitation.institutionId
+            status: 'ACCEPTED',
+            acceptedAt: now
           }
         });
-      } else {
-        user = await tx.user.create({
-          data: {
-            email: invitation.email.toLowerCase().trim(),
-            name,
-            password: hashedPassword,
-            role: 'PRIMARY_MANAGER' as any,
-            isPrimaryManager: true,
-            institutionId: invitation.institutionId
+        if (!invClaim || invClaim.count !== 1) {
+          throw new Error('INVITATION_ALREADY_CONSUMED');
+        }
+
+        // 2. Find or create user with canonical Primary Manager role (ADMIN + isPrimaryManager: true)
+        let user = await tx.user.findUnique({
+          where: { email: invitation.email.toLowerCase().trim() }
+        });
+
+        let wasExistingUser = false;
+        if (user) {
+          // SEC-09: NEVER overwrite an existing user belonging to another institution, an existing primary manager, or a deleted account
+          if ((user as any).deletedAt) {
+            throw new Error('EXISTING_USER_DELETED');
           }
+          if (user.isPrimaryManager === true) {
+            throw new Error('CROSS_INSTITUTION_USER_CONFLICT');
+          }
+          if (user.institutionId && user.institutionId !== invitation.institutionId) {
+            throw new Error('CROSS_INSTITUTION_USER_CONFLICT');
+          }
+          wasExistingUser = true;
+          user = await tx.user.update({
+            where: { id: user.id },
+            data: {
+              name,
+              password: hashedPassword,
+              role: 'ADMIN' as any,
+              isPrimaryManager: true,
+              mustChangePassword: false,
+              institutionId: invitation.institutionId
+            } as any
+          });
+        } else {
+          user = await tx.user.create({
+            data: {
+              email: invitation.email.toLowerCase().trim(),
+              name,
+              password: hashedPassword,
+              role: 'ADMIN' as any,
+              isPrimaryManager: true,
+              mustChangePassword: false,
+              institutionId: invitation.institutionId
+            } as any
+          });
+        }
+
+        // 3. Atomically bind institution primaryManagerId ONLY if still unassigned
+        const instBind = await (tx as any).institution.updateMany({
+          where: {
+            id: invitation.institutionId,
+            primaryManagerId: null
+          },
+          data: {
+            primaryManagerId: user.id
+          }
+        });
+        if (!instBind || instBind.count !== 1) {
+          throw new Error('PRIMARY_MANAGER_ALREADY_ASSIGNED');
+        }
+
+        // 4. Record acceptedByUserId on the consumed invitation
+        await (tx as any).primaryManagerInvitation.update({
+          where: { id: invitation.id },
+          data: { acceptedByUserId: user.id }
+        });
+
+        return { user, wasExistingUser };
+      });
+    } catch (txErr: any) {
+      if (txErr?.message === 'INVITATION_ALREADY_CONSUMED') {
+        return res.status(409).json({ message: 'الدعوة غير صالحة أو تم استخدامها مسبقاً' });
+      }
+      if (txErr?.message === 'PRIMARY_MANAGER_ALREADY_ASSIGNED') {
+        return res.status(409).json({ message: 'تم تعيين مدير أساسي لهذه المؤسسة مسبقاً (OD-701)' });
+      }
+      if (txErr?.message === 'CROSS_INSTITUTION_USER_CONFLICT' || txErr?.message === 'EXISTING_USER_DELETED') {
+        return res.status(409).json({
+          message: 'لا يمكن ربط بريد إلكتروني مسجل مسبقاً لمؤسسة أخرى أو مدير أساسي حالي',
+          code: 'CROSS_INSTITUTION_USER_CONFLICT'
         });
       }
+      throw txErr;
+    }
 
-      // Bind institution primary manager
-      await (tx as any).institution.update({
-        where: { id: invitation.institutionId },
-        data: {
-          primaryManagerId: user.id
-        }
-      });
-
-      // Mark invitation accepted
-      await (tx as any).primaryManagerInvitation.update({
-        where: { id: invitation.id },
-        data: {
-          status: 'ACCEPTED',
-          acceptedAt: new Date(),
-          acceptedByUserId: user.id
-        }
-      });
-
-      return user;
-    });
+    const activatedUser = result.user;
+    let tokenIatOverride: number | undefined;
+    if (result.wasExistingUser) {
+      const revokedAtSec = await revokeAllUserSessions(activatedUser.id);
+      tokenIatOverride = revokedAtSec + 1;
+    }
 
     // Generate JWT for newly activated primary manager
     if (!process.env.JWT_SECRET) {
@@ -761,12 +891,14 @@ export const acceptInvitation = async (req: Request, res: Response) => {
 
     const authToken = jwt.sign(
       {
-        userId: result.id,
-        role: result.role,
-        email: result.email,
+        userId: activatedUser.id,
+        role: activatedUser.role,
+        email: activatedUser.email,
         institutionId: invitation.institutionId,
         branchId: null,
-        isPrimaryManager: true
+        isPrimaryManager: true,
+        mustChangePassword: false,
+        ...(tokenIatOverride ? { iat: tokenIatOverride } : {})
       },
       process.env.JWT_SECRET as string,
       { expiresIn: '15m' }
@@ -777,10 +909,10 @@ export const acceptInvitation = async (req: Request, res: Response) => {
       message: 'تم تفعيل حساب المدير الأساسي بنجاح',
       token: authToken,
       user: {
-        id: result.id,
-        name: result.name,
-        email: result.email,
-        role: result.role,
+        id: activatedUser.id,
+        name: activatedUser.name,
+        email: activatedUser.email,
+        role: activatedUser.role,
         institutionId: invitation.institutionId,
         isPrimaryManager: true
       }

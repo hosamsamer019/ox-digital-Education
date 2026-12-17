@@ -19,25 +19,25 @@ import express from 'express';
 
 const router = Router();
 
-// Stripe webhook — must use raw body BEFORE express.json() parses it
-router.post('/stripe/webhook', express.raw({ type: 'application/json' }), stripeWebhook);
+// Stripe webhook — raw body is preserved in src/index.ts before express.json()
+router.post('/stripe/webhook', stripeWebhook);
 
 // Enforce authoritative authentication and server-side tenant isolation across all operational analytics routes
 router.use(verifyToken);
-router.use(tenantContextMiddleware());
+router.use(tenantContextMiddleware({ requireTenant: true }));
 
-router.get('/admin', verifyToken, checkRole(['admin']), getAdminAnalytics);
-router.get('/risk', verifyToken, checkRole(['admin', 'teacher']), getRiskAnalytics);
-router.get('/ai-stats', verifyToken, checkRole(['admin', 'teacher']), getAIStats);
-router.get('/parent', verifyToken, getParentAnalytics);
-router.get('/parent/child/:id/overview', verifyToken, getParentChildOverview);
-router.get('/teacher/:id/overview', verifyToken, getTeacherAnalytics);
+router.get('/admin', checkRole(['admin']), getAdminAnalytics);
+router.get('/risk', checkRole(['admin', 'teacher']), getRiskAnalytics);
+router.get('/ai-stats', checkRole(['admin', 'teacher']), getAIStats);
+router.get('/parent', getParentAnalytics);
+router.get('/parent/child/:id/overview', getParentChildOverview);
+router.get('/teacher/:id/overview', getTeacherAnalytics);
 
-router.get('/student/overview', verifyToken, getStudentOverview);
-router.get('/student/charts', verifyToken, getStudentCharts);
-router.get('/student/recent', verifyToken, getStudentRecent);
-router.get('/academic', verifyToken, getAcademicAssessmentController);
-router.get('/academic/:studentId', verifyToken, getAcademicAssessmentController);
-router.get('/report/:studentId', verifyToken, getStudentReport);
+router.get('/student/overview', getStudentOverview);
+router.get('/student/charts', getStudentCharts);
+router.get('/student/recent', getStudentRecent);
+router.get('/academic', getAcademicAssessmentController);
+router.get('/academic/:studentId', getAcademicAssessmentController);
+router.get('/report/:studentId', getStudentReport);
 
 export default router;

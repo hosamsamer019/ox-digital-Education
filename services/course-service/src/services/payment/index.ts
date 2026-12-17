@@ -17,7 +17,8 @@ const providers: Record<string, IPaymentProvider> = {
 };
 
 export function getPaymentProvider(name: string): IPaymentProvider {
-  const provider = providers[name];
+  const normalized = String(name || '').trim().toLowerCase();
+  const provider = providers[normalized];
   if (!provider) {
     throw new Error(`Unknown payment provider: ${name}. Available: ${Object.keys(providers).join(', ')}`);
   }

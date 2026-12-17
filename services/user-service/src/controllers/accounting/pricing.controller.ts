@@ -48,7 +48,6 @@ export const createPricingAgreement = async (req: AuthRequest, res: Response) =>
   try {
     const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
     const defaultBranchId = req.user?.branchId || req.tenantContext?.branchId;
-    const userRole = (req.user?.role || '').toUpperCase();
 
     if (!institutionId) {
       return res.status(401).json({ message: 'Unauthorized: Missing tenant identity' });
@@ -71,15 +70,47 @@ export const createPricingAgreement = async (req: AuthRequest, res: Response) =>
       courseId
     } = req.body;
 
-    if (!code || !name || !standardPrice || Number(standardPrice) <= 0) {
-      return res.status(400).json({ message: 'code, name, and positive standardPrice are required' });
-    }
-
     const stdPrice = Number(standardPrice);
     const disc = Number(discountAmount || 0);
-    const effPrice = Math.max(0, stdPrice - disc);
+    if (!code || !name || !Number.isFinite(stdPrice) || stdPrice <= 0) {
+      return res.status(400).json({ message: 'code, name, and finite positive standardPrice are required' });
+    }
+    if (!Number.isFinite(disc) || disc < 0 || disc > stdPrice) {
+      return res.status(400).json({ message: 'discountAmount must be a finite number between 0 and standardPrice' });
+    }
+    const effPrice = Math.round((stdPrice - disc) * 100) / 100;
 
     const targetBranchId = branchId || defaultBranchId;
+
+    if (targetBranchId) {
+      const verifiedBranch = await db.branch.findFirst({
+        where: { id: targetBranchId, institutionId: institutionId as string },
+        select: { id: true }
+      });
+      if (!verifiedBranch) {
+        return res.status(403).json({ message: 'Forbidden: Target branch does not belong to your institution' });
+      }
+    }
+
+    if (centerGroupId) {
+      const verifiedGroup = await db.centerGroup.findFirst({
+        where: { id: centerGroupId, institutionId: institutionId as string },
+        select: { id: true }
+      });
+      if (!verifiedGroup) {
+        return res.status(403).json({ message: 'Forbidden: Center group does not belong to your institution' });
+      }
+    }
+
+    if (courseId) {
+      const verifiedCourse = await db.course.findFirst({
+        where: { id: courseId, institutionId: institutionId as string },
+        select: { id: true }
+      });
+      if (!verifiedCourse) {
+        return res.status(403).json({ message: 'Forbidden: Course does not belong to your institution' });
+      }
+    }
 
     const agreement = await db.groupPricingAgreement.create({
       data: {
@@ -117,14 +148,17 @@ export const createStudentAgreement = async (req: AuthRequest, res: Response) =>
   try {
     const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
     const defaultBranchId = req.user?.branchId || req.tenantContext?.branchId;
-    const userRole = (req.user?.role || '').toUpperCase();
 
     if (!institutionId) {
       return res.status(401).json({ message: 'Unauthorized: Missing tenant identity' });
     }
 
-    if (!['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN'].includes(userRole)) {
-      return res.status(403).json({ message: 'Forbidden: Insufficient permissions to create agreements' });
+    if (!isAuthorizedPrimaryManager(req.user)) {
+      return res.status(403).json({
+        success: false,
+        error: 'MANAGER_PRICING_AUTHORITY_REQUIRED',
+        message: 'Forbidden: Only the Primary Manager can create or authorize student pricing agreements and discounts.'
+      });
     }
 
     const {
@@ -140,13 +174,15 @@ export const createStudentAgreement = async (req: AuthRequest, res: Response) =>
       termsNotes
     } = req.body;
 
-    if (!studentId || !catalogPrice || Number(catalogPrice) <= 0) {
-      return res.status(400).json({ message: 'studentId and positive catalogPrice are required' });
-    }
-
     const catPrice = Number(catalogPrice);
     const discount = Number(discountAmount || 0);
-    const netAgreed = Math.max(0, catPrice - discount);
+    if (!studentId || !Number.isFinite(catPrice) || catPrice <= 0) {
+      return res.status(400).json({ message: 'studentId and finite positive catalogPrice are required' });
+    }
+    if (!Number.isFinite(discount) || discount < 0 || discount > catPrice) {
+      return res.status(400).json({ message: 'discountAmount must be a finite number between 0 and catalogPrice' });
+    }
+    const netAgreed = Math.round((catPrice - discount) * 100) / 100;
 
     // Verify student
     const student = await db.user.findFirst({
@@ -157,49 +193,98 @@ export const createStudentAgreement = async (req: AuthRequest, res: Response) =>
       return res.status(404).json({ message: 'Student not found in this institution' });
     }
 
-    const currentUserId = req.user?.userId;
-
-    if (userRole === 'PARENT') {
-      if (student.parentId !== currentUserId) {
-        return res.status(403).json({ message: 'Forbidden: Parents can only access financial statements of their linked children' });
-      }
-    } else if (['STUDENT', 'ONLINE_STUDENT', 'CENTER_STUDENT'].includes(userRole)) {
-      if (student.id !== currentUserId) {
-        return res.status(403).json({ message: 'Forbidden: Students can only access their own financial account' });
-      }
-    } else if (userRole === 'ACCOUNTANT') {
-      const accountantBranchId = req.user?.branchId;
-      if (!accountantBranchId) {
-        return res.status(403).json({
-          success: false,
-          error: 'ACCOUNTANT_BRANCH_UNASSIGNED',
-          message: 'Forbidden: Accountant is not assigned to any branch.'
-        });
-      }
-      if (student.branchId && student.branchId !== accountantBranchId) {
-        return res.status(403).json({
-          success: false,
-          error: 'CROSS_BRANCH_ACCESS_DENIED',
-          message: 'Forbidden: Branch accountants can only access students in their assigned branch.'
-        });
-      }
-      if (branchId && branchId !== accountantBranchId) {
-        return res.status(403).json({
-          success: false,
-          error: 'CROSS_BRANCH_ACCESS_DENIED',
-          message: 'Forbidden: Accountants cannot create agreements for other branches.'
-        });
-      }
-    }
-
-    const targetBranchId = userRole === 'ACCOUNTANT'
-      ? (req.user?.branchId as string)
-      : (branchId || defaultBranchId || student.branchId || (await db.branch.findFirst({
-          where: { institutionId: institutionId as string, isDefault: true }
-        }))?.id);
+    const targetBranchId = branchId || defaultBranchId || student.branchId || (await db.branch.findFirst({
+      where: { institutionId: institutionId as string, isDefault: true }
+    }))?.id;
 
     if (!targetBranchId) {
       return res.status(400).json({ message: 'Valid branchId required for agreement' });
+    }
+
+    const verifiedBranch = await db.branch.findFirst({
+      where: { id: targetBranchId, institutionId: institutionId as string },
+      select: { id: true }
+    });
+    if (!verifiedBranch) {
+      return res.status(403).json({ message: 'Forbidden: Target branch does not belong to your institution' });
+    }
+
+    if (centerGroupId) {
+      const verifiedGroup = await db.centerGroup.findFirst({
+        where: { id: centerGroupId, institutionId: institutionId as string },
+        select: { id: true }
+      });
+      if (!verifiedGroup) {
+        return res.status(403).json({ message: 'Forbidden: Center group does not belong to your institution' });
+      }
+
+      // Pricing conflict check: never silently prioritize group pricing over grade pricing
+      if (student.gradeLevel) {
+        const [activeGroupPricing, activeTeacherLink] = await Promise.all([
+          db.groupPricingAgreement.findFirst({
+            where: { institutionId: institutionId as string, centerGroupId, isActive: true },
+            orderBy: { createdAt: 'desc' }
+          }),
+          db.studentTeacher.findFirst({
+            where: { studentId, status: 'ACTIVE' },
+            select: { teacherId: true }
+          })
+        ]);
+
+        if (activeGroupPricing && activeTeacherLink) {
+          const activeGradePricing = await db.teacherGradePricing.findFirst({
+            where: { teacherId: activeTeacherLink.teacherId, grade: student.gradeLevel },
+            orderBy: { effectiveMonth: 'desc' }
+          });
+
+          if (activeGradePricing) {
+            const groupPrice = Number(activeGroupPricing.effectivePrice);
+            const gradePrice = Number(activeGradePricing.price);
+            if (Math.abs(groupPrice - gradePrice) > 0.01) {
+              const resolutionReason = typeof req.body.conflictResolutionReason === 'string'
+                ? req.body.conflictResolutionReason.trim()
+                : '';
+              if (req.body.resolvePricingConflict !== true || resolutionReason.length < 5) {
+                return res.status(409).json({
+                  success: false,
+                  error: 'PRICING_CONFLICT_REQUIRES_MANAGER_RESOLUTION',
+                  message: 'Conflicting active group pricing and grade pricing detected. Explicit Manager resolution (resolvePricingConflict=true with conflictResolutionReason) is required.',
+                  conflict: {
+                    groupPricingId: activeGroupPricing.id,
+                    groupEffectivePrice: groupPrice,
+                    gradePricingId: activeGradePricing.id,
+                    gradePrice
+                  }
+                });
+              }
+
+              await db.financialAuditEvent.create({
+                data: {
+                  institutionId: institutionId as string,
+                  branchId: targetBranchId,
+                  eventType: 'PRICING_CONFLICT_RESOLVED',
+                  actorUserId: req.user?.userId as string,
+                  actorRole: (req.user?.role as any) || 'PRIMARY_MANAGER',
+                  targetEntity: 'StudentFinancialAgreement',
+                  targetEntityId: studentId,
+                  oldState: {
+                    groupPricingId: activeGroupPricing.id,
+                    groupEffectivePrice: groupPrice,
+                    gradePricingId: activeGradePricing.id,
+                    gradePrice
+                  },
+                  newState: {
+                    chosenCatalogPrice: catPrice,
+                    discountAmount: discount,
+                    netAgreedPrice: netAgreed
+                  },
+                  metadata: { conflictResolutionReason: resolutionReason }
+                }
+              });
+            }
+          }
+        }
+      }
     }
 
     const agreementNumber = `AGR-${Date.now().toString().slice(-6)}`;

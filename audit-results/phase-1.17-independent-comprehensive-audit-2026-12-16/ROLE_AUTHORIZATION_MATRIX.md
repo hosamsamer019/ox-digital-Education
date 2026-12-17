@@ -1,0 +1,14 @@
+# Phase 1.17 — Role Authorization Matrix
+
+Verified directly from `services/course-service/src/middlewares/auth.middleware.ts:263-279`, `services/course-service/src/routes/course.routes.ts:55-68`, `services/course-service/src/controllers/brdEducation.controller.ts`, and `services/course-service/src/controllers/course.controller.ts`.
+
+> **Key Middleware Behavior (`auth.middleware.ts:263-279`):** `checkRole(['teacher', 'admin'])` expands `admin` to include `primary_manager`, and requires `isPrimaryManager === true` for any `ADMIN` / `PRIMARY_MANAGER` caller. Non-PM `ADMIN` users are rejected with `403`.
+
+| Role | New BRD Staff Endpoints (`reorder`, `video-library`, `publish`, `preview`, `center-homework` POST, `offline-exams` GET/POST/PUT/grades) | Student Unified Lecture (`GET /lessons/:id/unified`) | Student/Parent Offline Records (`GET /center-homework`, `GET /offline-exams/student/:id`) | Legacy Course/Lesson Read Endpoints (`GET /courses`, `GET /lessons`, `GET /courses/:id`) |
+|---|---|---|---|---|
+| **Primary Manager (`ADMIN` + `isPrimaryManager: true` or `PRIMARY_MANAGER`)** | **ALLOWED** (institution-scoped). *Note:* `createOfflineExam` sets `teacherId = PM.userId` (MEDIUM-03). | **ALLOWED** (institution-scoped). *Note:* `getLessonDetails:758` omits `'PRIMARY_MANAGER'` string. | **ALLOWED** (institution-scoped). | **ALLOWED** (institution-scoped). |
+| **Non-PM Admin (`ADMIN` with `isPrimaryManager: false`)** | **DENIED (`403`)** by `checkRole`. | **DENIED (`403`)** / not enrolled. | **DENIED (`403`)**. | **DEFECT (CRITICAL-01/02, HIGH-01):** Falls into `else` branch and reads all institution courses, raw lesson URLs, and all students' `progress`. |
+| **Teacher (`TEACHER`)** | **ALLOWED** (institution + `teacherId` scoped). | **ALLOWED** (own courses). | **ALLOWED** (*Note:* `getStudentOfflineRecords` lacks teacher filter — MEDIUM-04). | **ALLOWED** (own courses). |
+| **Online / Center Student (`ONLINE_STUDENT`, `CENTER_STUDENT`)** | **DENIED (`403`)** by `checkRole`. | **ALLOWED** (enrolled + `evaluateLessonAccessForStudent` enforced). | **ALLOWED** (own records only, no enrollment required). | **DEFECT (CRITICAL-01/02/03):** `GET /courses`, `GET /lessons`, `video-ticket`, `stream`, `hls` bypass FR-04/FR-05/FR-07 gating. |
+| **Parent (`PARENT`)** | **DENIED (`403`)** by `checkRole`. | **DENIED** (not enrolled). | **BACKEND ALLOWED** (linked child in same institution, read-only). **FRONTEND UNWIRED (HIGH-08).** | **DEFECT (CRITICAL-01/02, HIGH-01):** Falls into `else` branch; receives all institution courses, raw hidden/scheduled/locked lesson URLs, and all students' `progress`. |
+| **Accountant (`ACCOUNTANT`)** | **DENIED (`403`)** by `checkRole`. | **DENIED** (not enrolled). | **DENIED (`403`)**. | **DEFECT (CRITICAL-01/02, HIGH-01):** Falls into `else` branch; receives all institution courses, raw lesson URLs, and all students' `progress`. |

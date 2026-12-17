@@ -1,0 +1,53 @@
+﻿# Phase 2.0 Non-Financial Stability & UI Repair SHA-256 Manifest
+# Generated: 2026-12-16T20:00:56.5677583+02:00
+# Workspace: D:\OX-DIGITAL\Mathe\OX-DIGITAL-GITHUB
+
+## Phase 2.0 Modified / Created Source & Test Files
+18B31167BDBB6DA94BF69BBF66BDC7FB41FF4A5C8A16729CB5F0D4EAF21458B3  services/course-service/src/routes/course.routes.ts
+BA8A41511EAB9C5ED509D89729C43524B06CC4F0A02BC4343E5EBEE025572C04  services/course-service/src/controllers/course.controller.ts
+AF3E88DB495C8DBE332AF855F39162DDFF842707D133E032FD5D9D44F9B4A2B5  services/course-service/phase2_0_stability_and_low_fixes.test.ts
+ADCF15595FD406BCECC745685FBBCB099E9EE6B7B6B93C34BB86C54320D207C7  apps/frontend/src/app/App.tsx
+793285360C941D91DB20A8FF8B3BB26FAE26C62461AFCCC9CF9B0AE977B4E5CE  apps/frontend/src/app/components/auth/FinancialRestrictedPage.tsx
+53FFA921687B5398E69384560A9DA59B468B7D0CBA25B17AD78BB78A3782EDB8  apps/frontend/src/app/components/accountant/AccountantReportsPage.tsx
+5A13303DD8CFFB519A76DD9C4B2D6651760B778DD1B454FFE81CF2CA1770D7CD  apps/frontend/src/app/components/auth/ProtectedRoute.tsx
+8D1CAF3267BD6029423AACBCD9F07B86FC46B12B32937705F1F9BEC852D8AF20  apps/frontend/src/app/components/admin/RiskDetectionPage.tsx
+7A7F7F16D73925DA194813519182B8A8ED3C8D01ECB7A496C2E9CE9C77E6E585  apps/frontend/src/app/components/admin/ChatbotManagementPage.tsx
+93359F829683A02C15E35CAB10E4A31F9C0275734059AF1A3708DBEA6C63F7D8  apps/frontend/src/app/components/shared/SharedLayout.tsx
+5BC735B61895A9DE331749946986B01569717C731FD422A46A6049534FC4D93E  apps/frontend/src/app/components/teacher/TeacherExamsPage.tsx
+2C5F803032E5B7D24B522D89252F01E122F5A7E2CF143AD3E2DDDA840F86F412  apps/frontend/src/app/components/student-online/StudentOnlineDashboard.tsx
+A704727E505DC23476239BC54D377220625077E67C4A01CA45D8052A46D28514  apps/frontend/src/app/components/student-online/CourseDetailsPage.tsx
+DF29F7E66E1F0513A5EC12A2DFED140C417EEB2B2E80209E30A608AF0288EF0E  apps/frontend/src/app/components/student-center/CourseDetailsPage.tsx
+9825B6CE0D8E3EFD9180BF5CC0AF4093C393DD6CC56459DDBA9C3A0100AFA940  apps/frontend/src/app/test/Phase20StabilityAndUiRepair.test.tsx
+
+## Untouched Protected Production File
+6C6D4D0BEDEA394DC753CBC0F41608AF6BBE45F7553B9192E7C8F1B37AABA00F  docker-compose.production.yml  (UNCHANGED)
+
+## Archived Screenshots & Logs
+A2B1E06634142E02098B2377165DFC1E3BF2C47990EA47C6FC5FC1193D99ABCF  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/screenshots/accountant_reports_1280x800.png
+F44FE2DB994FEDC1431334747F78216203FF7F9BD079A56C8AECB31D59877540  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/screenshots/admin_chatbot_management_1280x800.png
+D6843C8617BFA4172AD2A9B2BC048A6CCA2F2D26F8395029D399162DFAD31E27  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/screenshots/admin_risk_detection_1280x800.png
+42DF5606EA8C373B2F663E2D1C83D34C32D0774FF50AC308717D353416DD3676  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/screenshots/online_student_offline_records_1280x800.png
+1C33D5E978AFC20366F9C4D3D3DC224AD25DD327FB42CBDA0C1BCDF05703ADC5  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/screenshots/online_student_offline_records_390x844.png
+E5C3BB706DA50C8042F9373651F43691F052D579479CEEF8920AEEB19E546408  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/screenshots/online_student_offline_records_768x1024.png
+5E9D95754DFB1B0DCDF1EF24B93BB13821DF59581FC0A45CA199011910861C99  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/logs/course_tsc.log
+651DA0F13EC04AD06F49DE205815A7425BB7BA62C881B8CB64F736736D842BB0  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/logs/course_vitest.log
+DB8133FCDED2236EA3EEE9FF2CC95A03A5757141EDF1DD8BAA586B0D32A8C7BF  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/logs/frontend_build.log
+226EE976DBEF4A08934B7B85D1CCE467FD3C6E4FE9FA6A5B102ABB88A95E2917  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/logs/frontend_tsc.log
+06D002D95CB86BB6EE61ED6445A31F4882145F115742CB89958D9459563563BB  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/logs/frontend_vitest.log
+F2E09CCC28E1E6623D67B7F6172783020A06FD83E55E6CAB172D02BE471ED6D7  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/logs/p20_browser_e2e.log
+01858C4E67B077F79D3D2DD2DA4E44655DD3311F688C370FD76E6A3AE6226487  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/logs/p20_browser_e2e_results.json
+651960626DCD55CD90970FE953E2966B85FD0EF395972A375C0727B6E46FC523  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/logs/run_p20_browser_e2e.mjs
+
+## Generated Phase 2.0 Reports
+193F54B1374E48AC042D8753C9ABD448EB71D77B1BD3F5A750BF4184B6528F3B  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/AUTHORIZATION_AND_TENANT_ISOLATION_REPORT.md
+92DE6A3D4EDB0C1073C5759034923388B121E5C6E57B47283935FABFC2BE3AD9  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/BROWSER_E2E_AND_RTL_REPORT.md
+ACFFF925E131BB821F45B80EB61EE4898F1524A06B9495113660F579A6D019A3  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/BUILD_AND_TYPESCRIPT_REPORT.md
+BB5BB37A37F26A1682E61AA7B2DD51076C9AEEB23322D0FD3514023DBF25732F  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/FINAL_ACCEPTANCE_REPORT.md
+D234AC61248FA187DB602CD13CEA7CB3B7AD6D413A3F166BA9F43D40733AB56D  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/FR01_FR09_REGRESSION_REPORT.md
+5BAC955073BF768F2E9DDCDD8E19818E24A2BFFD4457BE6D8C55B9401D39BCAB  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/FRONTEND_AND_BACKEND_TEST_REPORT.md
+7FA13ABBE2B9C58A8E6A062EC123EB1CB167364C96BE986EBF9ECEBAF170BAD1  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/IMPLEMENTATION_CHANGELOG.md
+8B8BFF0511E53A75C59B80F6C5D077657E7112D101EF1BC286CFA53F9B1C5ABE  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/INDEPENDENT_ADVERSARIAL_REVIEW.md
+B80E3786423D11C76D5E04EA10573AF74BAD5E52C81AFE9DBF982120ACC869EE  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/INITIAL_BASELINE_AND_SAFETY_REPORT.md
+94D480166D5FA71412C7BC6EEB866DF50FD0B27378516A0CFA847F53E56FD92E  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/LOW03_LOW06_CLOSURE_REPORT.md
+0E50B2B24B657C712D6863E43DC4FF0AE5D474EEEE8EC8CCF1BC1ADEF84E6DD5  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/NF01_NF09_REMEDIATION_REPORT.md
+546F28CDEF90006A94A6CDE04479162DAB7756B34D16E48C59472CE07292BFEA  audit-results\phase-2.0-non-financial-stability-and-ui-repair-2026-12-16/NF11_REMEDIATION_REPORT.md

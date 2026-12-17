@@ -22,6 +22,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { useSmartNavigationCounters } from '../../hooks/useSmartNavigationCounters';
 import AssessmentReviewPage from '../../pages/AssessmentReviewPage';
+import TeacherBrdContentManagerPage from './TeacherBrdContentManagerPage';
+import TeacherCenterTrackingPage from './TeacherCenterTrackingPage';
 
 export default function TeacherDashboard() {
   const { user } = useAuth();
@@ -35,6 +37,8 @@ export default function TeacherDashboard() {
     { path: '/teacher/income', icon: DollarSign, label: 'تقرير الدخل والتحصيلات', labelKey: 'teacherMenuIncome' },
     { path: '/teacher/attendance', icon: CalendarCheck, label: 'سجل الحضور', labelKey: 'teacherMenuAttendance' },
     { path: '/teacher/courses', icon: BookOpen, label: 'المقررات الدراسية', labelKey: 'teacherMenuCourses' },
+    { path: '/teacher/brd-content', icon: BookOpen, label: 'مكتبة الفيديو والترتيب', labelKey: 'teacherMenuBrdContent' },
+    { path: '/teacher/center-tracking', icon: ClipboardCheck, label: 'واجبات وامتحانات السنتر', labelKey: 'teacherMenuCenterTracking' },
     { path: '/teacher/exams', icon: ClipboardCheck, label: 'التقييمات والواجبات', labelKey: 'teacherMenuExams' },
     { path: '/teacher/questions', icon: Database, label: 'بنك الأسئلة', labelKey: 'teacherMenuQuestions' },
     {
@@ -79,6 +83,8 @@ export default function TeacherDashboard() {
         <Route path="/pricing" element={<TeacherPricingPage />} />
         <Route path="/income" element={<TeacherIncomePage />} />
         <Route path="/courses" element={<TeacherCoursesPage />} />
+        <Route path="/brd-content" element={<TeacherBrdContentManagerPage />} />
+        <Route path="/center-tracking" element={<TeacherCenterTrackingPage />} />
         <Route path="/exams" element={<TeacherExamsPage />} />
         <Route path="/questions" element={<TeacherQuestionBankPage />} />
         <Route path="/notifications" element={<TeacherNotificationsPage />} />

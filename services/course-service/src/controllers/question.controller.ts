@@ -24,8 +24,14 @@ const questionSchema = z.object({
 export const createQuestion = async (req: AuthRequest, res: Response) => {
   try {
     const role = (req.user?.role || '').toUpperCase();
-    if (role !== 'TEACHER' && role !== 'ADMIN') {
-      return res.status(403).json({ message: 'Only teachers and admins can create questions in the bank' });
+    const isPrimaryManager = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+    if (role !== 'TEACHER' && !isPrimaryManager) {
+      return res.status(403).json({ message: 'Only teachers and primary managers can create questions in the bank' });
+    }
+
+    const institutionId = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
     }
 
     const data = questionSchema.parse(req.body);
@@ -33,6 +39,7 @@ export const createQuestion = async (req: AuthRequest, res: Response) => {
     const question = await db.questionBank.create({
       data: {
         creatorId: req.user!.userId,
+        institutionId,
         text: data.text,
         type: data.type,
         options: data.options,
@@ -67,22 +74,30 @@ export const createQuestion = async (req: AuthRequest, res: Response) => {
 export const getQuestions = async (req: AuthRequest, res: Response) => {
   try {
     const role = (req.user?.role || '').toUpperCase();
-    if (role !== 'TEACHER' && role !== 'ADMIN') {
-      return res.status(403).json({ message: 'Only teachers and admins can access their question bank' });
+    const isPrimaryManager = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+    if (role !== 'TEACHER' && !isPrimaryManager) {
+      return res.status(403).json({ message: 'Only teachers and primary managers can access their question bank' });
+    }
+
+    const institutionId = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
     }
 
     const { tag } = req.query;
     
-    const where: any = role === 'ADMIN' ? {} : {
-      creatorId: req.user!.userId
-    };
+    // SEC-07 / Phase 1.8: Enforce strict institution isolation (never leak questions whose institutionId belongs
+    // to another tenant even if their creator was reassigned; creator fallback applies only to legacy null-institutionId rows)
+    const where: any = isPrimaryManager
+      ? { OR: [{ institutionId }, { institutionId: null, creator: { institutionId } }] }
+      : { creatorId: req.user!.userId, OR: [{ institutionId }, { institutionId: null }] };
 
     if (tag && typeof tag === 'string' && tag.trim() !== '') {
       where.topic = { contains: tag, mode: 'insensitive' };
     }
 
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
-    const limit = Math.max(1, parseInt(req.query.limit as string) || 20);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
     const skip = (page - 1) * limit;
 
     const questions = await db.questionBank.findMany({
@@ -116,11 +131,22 @@ export const updateQuestion = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     
-    const existing = await db.questionBank.findUnique({ where: { id } });
+    const existing = await db.questionBank.findUnique({
+      where: { id },
+      include: { creator: { select: { institutionId: true } } }
+    });
     if (!existing) return res.status(404).json({ message: 'Question not found' });
-    
-    // Ownership check (Teacher only edits own question, admin can edit any)
-    if (existing.creatorId !== req.user?.userId && req.user?.role !== 'ADMIN') {
+
+    const role = (req.user?.role || '').toUpperCase();
+    const isPrimaryManager = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+    const callerInstId = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+    const questionInstId = existing.institutionId || (existing as any).creator?.institutionId;
+
+    // SEC-07: Fail-closed — reject when caller OR question lacks authoritative institutionId, or mismatch
+    if (!callerInstId || !questionInstId || questionInstId !== callerInstId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution question access denied' });
+    }
+    if (existing.creatorId !== req.user?.userId && !isPrimaryManager) {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
@@ -164,11 +190,22 @@ export const deleteQuestion = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
 
-    const existing = await db.questionBank.findUnique({ where: { id } });
+    const existing = await db.questionBank.findUnique({
+      where: { id },
+      include: { creator: { select: { institutionId: true } } }
+    });
     if (!existing) return res.status(404).json({ message: 'Question not found' });
-    
-    // Ownership check
-    if (existing.creatorId !== req.user?.userId && req.user?.role !== 'ADMIN') {
+
+    const role = (req.user?.role || '').toUpperCase();
+    const isPrimaryManager = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+    const callerInstId = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+    const questionInstId = existing.institutionId || (existing as any).creator?.institutionId;
+
+    // SEC-07: Fail-closed — reject when caller OR question lacks authoritative institutionId, or mismatch
+    if (!callerInstId || !questionInstId || questionInstId !== callerInstId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution question deletion denied' });
+    }
+    if (existing.creatorId !== req.user?.userId && !isPrimaryManager) {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
@@ -181,23 +218,31 @@ export const deleteQuestion = async (req: AuthRequest, res: Response) => {
 };
 
 const batchQuestionsSchema = z.object({
-  questions: z.array(questionSchema).min(1, 'At least 1 question is required')
+  questions: z.array(questionSchema).min(1, 'At least 1 question is required').max(100, 'Maximum 100 questions per batch')
 });
 
 export const createQuestionsBatch = async (req: AuthRequest, res: Response) => {
   try {
-    if (req.user?.role !== 'TEACHER' && req.user?.role !== 'ADMIN') {
-      return res.status(403).json({ message: 'Only teachers can create questions in the bank' });
+    const role = (req.user?.role || '').toUpperCase();
+    const isPrimaryManager = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+    if (role !== 'TEACHER' && !isPrimaryManager) {
+      return res.status(403).json({ message: 'Only teachers or primary managers can create questions in the bank' });
+    }
+
+    const institutionId = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
     }
 
     const { questions } = batchQuestionsSchema.parse(req.body);
-    const creatorId = req.user.userId;
+    const creatorId = req.user!.userId;
 
     const created = await db.$transaction(
       questions.map(data => 
         db.questionBank.create({
           data: {
             creatorId,
+            institutionId,
             text: data.text,
             type: data.type,
             options: data.options,

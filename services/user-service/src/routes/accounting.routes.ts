@@ -56,15 +56,15 @@ router.use(verifyToken, tenantContextMiddleware());
 router.post('/collections', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), createCollection);
 router.get('/collections', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), listCollections);
 router.get('/collections/:id', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN', 'STUDENT', 'ONLINE_STUDENT', 'CENTER_STUDENT', 'PARENT']), getCollectionById);
-router.post('/collections/:id/reversal-request', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), requestReversal);
-router.post('/reversals/:adjustmentId/review', requirePrimaryManager, reviewReversal);
+router.post('/collections/:id/reversal-request', requirePrimaryManager, requestReversal);
+router.post('/reversals/:adjustmentId/review', checkRole(['ACCOUNTANT']), reviewReversal);
 
 // ----------------------------------------------------------------------------
 // Cashbox Operations
 // ----------------------------------------------------------------------------
 router.get('/cashbox/reconciliations', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), getCashboxReconciliations);
 router.get('/cashbox', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), listCashboxes);
-router.post('/cashbox', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), createCashbox);
+router.post('/cashbox', requirePrimaryManager, createCashbox);
 router.post('/cashbox/:id/reconcile', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), reconcileCashbox);
 router.get('/cashbox/:id/transactions', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), getCashboxTransactions);
 
@@ -81,7 +81,7 @@ router.post('/expenses/:id/disburse', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER'
 // ----------------------------------------------------------------------------
 router.get('/pricing', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN', 'TEACHER']), listPricingAgreements);
 router.post('/pricing', requirePrimaryManager, createPricingAgreement);
-router.post('/agreements', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), createStudentAgreement);
+router.post('/agreements', requirePrimaryManager, createStudentAgreement);
 router.get('/students/sub-ledgers', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), listStudentSubLedgers);
 router.get('/students/:studentId/account', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN', 'STUDENT', 'ONLINE_STUDENT', 'CENTER_STUDENT', 'PARENT', 'TEACHER']), getStudentFinancialAccount);
 

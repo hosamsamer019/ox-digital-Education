@@ -1,0 +1,13 @@
+# Phase 1.19 — BRD FR-01 Through FR-09 Independent Acceptance Matrix
+
+| Req | Backend | Frontend | Auth & Validation | Test / Browser Evidence | Independent Verdict |
+|---|---|---|---|---|---|
+| **FR-01** | `reorderCourses`, `reorderLessons`, ordered `GET /courses` | `TeacherBrdContentManagerPage.tsx` (dirty/saving locks) | Staff allowlist, integer >= 0, unique IDs | Course Vitest PASS; browser preview/library PASS (*course reorder UI not clicked in browser*) | **PASS (with E2E note)** |
+| **FR-02** | `getLessonDetails`, `getUnifiedLesson` | `BrdUnifiedLecturePage.tsx`, `CourseDetailsPage.tsx` (online & center) | Safe URLs, enrollment + gating | Live browser `BROWSER-J3` clicked directly from `CourseDetailsPage` -> unified lecture + screenshot | **PASS** |
+| **FR-03** | `getCategorizedVideoLibrary` | `TeacherBrdContentManagerPage.tsx` | Staff allowlist, institution scope | Live browser `BROWSER-J1` + screenshots | **PASS** |
+| **FR-04** | `toggleLessonPublish`, `evaluateLessonAccessForStudent` on ALL routes | Publish toggle + double-click lock | Immediate server-side enforcement | Vitest + Live DB `LIVE-SEC-CRIT01..03` PASS | **PASS** |
+| **FR-05** | `formatCairoDateTime`, server UTC comparison, offset ISO accepted | `utcIsoToCairoDatetimeLocal` / `cairoDatetimeLocalToUtcIso` | Zero URLs before release; push suppressed | Frontend Vitest DST round-trip + Live DB + `BROWSER-J3` PASS | **PASS** |
+| **FR-06** | `previewLessonVideo` | Scrollable preview modal + playable `homeworkVideoUrl` + safe PDF | Teacher/PM only (`403` for students/parents/accountant) | Live browser `BROWSER-J1` + screenshot | **PASS** |
+| **FR-07** | `evaluateLessonAccessForStudent` (`Assessment.passingScore` fallback/fail-closed, `cheatingDetected: false`) | Lock UI + course-filtered selector | Enforced across all routes incl. video-ticket/stream/HLS | Vitest + Live DB `LIVE-SEC-CRIT01..03` + `BROWSER-J3` PASS | **PASS** |
+| **FR-08** | `recordCenterHomework` (atomic `$transaction`), `listCenterHomework`, soft-delete `deleteLesson` | `TeacherCenterTrackingPage.tsx`, `StudentOfflineRecordsPage.tsx`, `ParentOfflineRecordsPage.tsx` | `COMPLETED`/`INCOMPLETE`/`MISSING`, `allowOverwrite=false` fixed, `CENTER_STUDENT` searchable | Live browser `BROWSER-J2` + `BROWSER-J4` + screenshots | **PASS** |
+| **FR-09** | `createOfflineExam`, `listOfflineExams`, `updateOfflineExam` (`highestGrade` guard), `recordOfflineExamGrades` (`Decimal(6,2)`) | Create + inline edit UI (`HIGH-11`) + `step="0.01"` + Parent/Student read-only | `0..9999.99`, strict number/date parsing, PM->Teacher assignment | Vitest + Live browser `BROWSER-J2` (`47.25`, inline edit `200`) + `BROWSER-J4` + screenshots | **PASS** |

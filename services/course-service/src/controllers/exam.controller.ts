@@ -6,20 +6,48 @@ import { io } from '../socket.js';
 import { normalizeExamQuestions } from '../utils/question.helper.js';
 import { sanitizeQuestionsForStudent, generateExamAccessCode, linkQuestionAssetsToAssessment } from './assessment.controller.js';
 
+const resolveExamInstitutionId = (req: AuthRequest): string | null => {
+  const inst = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+  return typeof inst === 'string' && inst.trim().length > 0 ? inst.trim() : null;
+};
+
 export const getAllExams = async (req: AuthRequest, res: Response) => {
   try {
-    let whereClause: any = {};
     const requesterRole = (req.user?.role || '').toUpperCase();
-    if (requesterRole === 'TEACHER') {
-      whereClause = { course: { teacherId: req.user?.userId } };
+    const requesterId = req.user?.userId;
+    const institutionId = resolveExamInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+    let whereClause: any;
+    if (isPrimaryManager) {
+      whereClause = { course: { institutionId } };
+    } else if (requesterRole === 'TEACHER') {
+      whereClause = { course: { teacherId: requesterId, institutionId } };
     } else if (requesterRole.includes('STUDENT')) {
       whereClause = {
         course: {
+          institutionId,
+          status: 'PUBLISHED',
+          deletedAt: null,
           enrollments: {
-            some: { studentId: req.user?.userId }
+            some: { studentId: requesterId }
           }
         }
       };
+    } else if (requesterRole === 'PARENT') {
+      whereClause = {
+        course: {
+          institutionId,
+          enrollments: {
+            some: { student: { parentId: requesterId, institutionId } }
+          }
+        }
+      };
+    } else {
+      return res.status(403).json({ message: 'Forbidden: Unauthorized role for exam access' });
     }
 
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -32,8 +60,8 @@ export const getAllExams = async (req: AuthRequest, res: Response) => {
       take: limit,
       include: {
         _count: { select: { attempts: true } },
-        course: { select: { title: true } },
-        attempts: requesterRole.includes('STUDENT') ? { where: { studentId: req.user?.userId } } : false
+        course: { select: { title: true, institutionId: true } },
+        attempts: requesterRole.includes('STUDENT') ? { where: { studentId: requesterId } } : false
       },
       orderBy: { createdAt: 'desc' }
     });
@@ -45,6 +73,7 @@ export const getAllExams = async (req: AuthRequest, res: Response) => {
       select: { id: true, allowExternalStudents: true, examAccessCode: true, allowedIps: true }
     });
     const assessmentMap = new Map(assessments.map(a => [a.id, a]));
+    const isStaff = isPrimaryManager || requesterRole === 'TEACHER';
     
     const mappedExams = exams.map(exam => {
       let status = 'available';
@@ -53,7 +82,7 @@ export const getAllExams = async (req: AuthRequest, res: Response) => {
         status = 'completed';
         score = exam.attempts[0].score;
       }
-      if (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
+      if (!isStaff) {
         exam.questions = sanitizeQuestionsForStudent(exam.questions as any) as any;
       }
       const { attempts, ...rest } = exam as any;
@@ -63,8 +92,9 @@ export const getAllExams = async (req: AuthRequest, res: Response) => {
         status,
         score,
         allowExternalStudents: assessData?.allowExternalStudents ?? false,
-        examAccessCode: assessData?.examAccessCode ?? null,
-        allowedIps: assessData?.allowedIps ?? null
+        // SEC-02: Never expose access codes or IP allowlists to non-staff
+        examAccessCode: isStaff ? (assessData?.examAccessCode ?? null) : null,
+        allowedIps: isStaff ? (assessData?.allowedIps ?? null) : null
       };
     });
     
@@ -78,26 +108,54 @@ export const getAllExams = async (req: AuthRequest, res: Response) => {
       totalPages: Math.ceil(total / limit)
     });
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching exams', error: error.message });
+    res.status(500).json({ message: 'Error fetching exams' });
   }
 };
 
 export const getExamsByCourse = async (req: AuthRequest, res: Response) => {
   try {
     const { courseId } = req.params;
-    
-    const isEnrolled = await checkUserEnrollment(req.user, courseId);
-    if (!isEnrolled) return res.status(403).json({ message: 'Not enrolled in this course' });
+    const institutionId = resolveExamInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    const course = await db.course.findFirst({
+      where: { id: courseId, institutionId },
+      select: { id: true, teacherId: true, institutionId: true }
+    });
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    const requesterRole = (req.user?.role || '').toUpperCase();
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+    const isCourseTeacher = requesterRole === 'TEACHER' && course.teacherId === req.user?.userId;
+    const isStaff = isPrimaryManager || isCourseTeacher;
+
+    if (!isStaff) {
+      const isEnrolled = await checkUserEnrollment(req.user, courseId);
+      if (!isEnrolled) return res.status(403).json({ message: 'Not enrolled in this course' });
+    }
 
     const exams = await db.exam.findMany({
-      where: { courseId },
+      where: { courseId, course: { institutionId } },
       include: {
         _count: { select: { attempts: true } }
       }
     });
-    res.json(exams);
+
+    // SEC-02: Strip correctAnswer and solutionSteps for students/parents
+    const safeExams = isStaff
+      ? exams
+      : exams.map((exam: any) => ({
+          ...exam,
+          questions: sanitizeQuestionsForStudent(exam.questions as any),
+        }));
+
+    res.json(safeExams);
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching exams', error: error.message });
+    res.status(500).json({ message: 'Error fetching exams' });
   }
 };
 
@@ -106,7 +164,7 @@ export const getExamDetails = async (req: AuthRequest, res: Response) => {
     const { id } = req.params;
     const exam = await db.exam.findUnique({
       where: { id },
-      include: { course: { select: { id: true, teacherId: true } } }
+      include: { course: { select: { id: true, teacherId: true, institutionId: true } } }
     });
     if (!exam) return res.status(404).json({ message: 'Exam not found' });
 
@@ -117,26 +175,37 @@ export const getExamDetails = async (req: AuthRequest, res: Response) => {
 
     const requesterRole = (req.user?.role || '').toUpperCase();
     const requesterId = req.user?.userId;
+    const institutionId = resolveExamInstitutionId(req);
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+    const isAllowedGuest = Boolean(assessData?.allowExternalStudents && (req.user?.isGuest || req.user?.isExternalStudent));
+
+    // SEC-02: Enforce authoritative institution boundary for all non-guest callers (fail-closed if course missing)
+    if (!isAllowedGuest) {
+      if (!institutionId || !exam.course || exam.course.institutionId !== institutionId) {
+        return res.status(403).json({ message: 'Forbidden: Cross-institution exam access is prohibited.' });
+      }
+    }
 
     // Authorization & Enrollment checks
     if (requesterRole === 'TEACHER') {
       if (exam.course && exam.course.teacherId !== requesterId) {
         return res.status(403).json({ message: 'Forbidden: You do not own this course or exam.' });
       }
-    } else if (requesterRole !== 'ADMIN') {
-      // Student, Parent, Guest, External Student
+    } else if (!isPrimaryManager) {
+      // Student, Parent, Guest, External Student, Non-Primary Admin
       if (exam.courseId) {
         const isEnrolled = await checkUserEnrollment(req.user, exam.courseId);
-        const isAllowedGuest = assessData?.allowExternalStudents && (req.user?.isGuest || req.user?.isExternalStudent);
         if (!isEnrolled && !isAllowedGuest) {
           return res.status(403).json({ message: 'Not enrolled in this course.' });
         }
       }
     }
 
-    // Fetch attempts scoped strictly by role
+    const isStaff = isPrimaryManager || requesterRole === 'TEACHER';
+
+    // Fetch attempts scoped strictly by role & institution
     let attempts: any[] = [];
-    if (requesterRole === 'ADMIN' || requesterRole === 'TEACHER') {
+    if (isStaff) {
       attempts = await db.assessmentAttempt.findMany({
         where: { assessmentId: id },
         include: {
@@ -145,7 +214,7 @@ export const getExamDetails = async (req: AuthRequest, res: Response) => {
       });
     } else if (requesterRole === 'PARENT') {
       attempts = await db.assessmentAttempt.findMany({
-        where: { assessmentId: id, student: { parentId: requesterId } },
+        where: { assessmentId: id, student: { parentId: requesterId, institutionId: institutionId || undefined } },
         include: {
           student: { select: { name: true, email: true } },
         }
@@ -160,19 +229,19 @@ export const getExamDetails = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    if (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
+    if (!isStaff) {
       exam.questions = sanitizeQuestionsForStudent(exam.questions as any) as any;
     }
 
     res.json({
       ...exam,
       allowExternalStudents: assessData?.allowExternalStudents ?? false,
-      examAccessCode: requesterRole === 'ADMIN' || requesterRole === 'TEACHER' ? (assessData?.examAccessCode ?? null) : null,
-      allowedIps: requesterRole === 'ADMIN' || requesterRole === 'TEACHER' ? (assessData?.allowedIps ?? null) : null,
+      examAccessCode: isStaff ? (assessData?.examAccessCode ?? null) : null,
+      allowedIps: isStaff ? (assessData?.allowedIps ?? null) : null,
       attempts
     });
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching exam details', error: error.message });
+    res.status(500).json({ message: 'Error fetching exam details' });
   }
 };
 
@@ -217,15 +286,24 @@ export const createExam = async (req: AuthRequest, res: Response) => {
   try {
     const requesterRole = (req.user?.role || '').toUpperCase();
     const requesterId = req.user?.userId;
+    const institutionId = resolveExamInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
 
     const validatedData = createExamSchema.parse(req.body);
     const { title, courseId, duration, questions, requiresCamera, startTime, endTime, randomization, passingScore, totalPoints, allowExternalStudents, allowedIps } = validatedData;
     
     const course = await db.course.findUnique({ where: { id: courseId } });
     if (!course) return res.status(404).json({ message: 'Course not found' });
+    // SEC-02: Enforce institution boundary on courseId
+    if (course.institutionId !== institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution exam creation is prohibited' });
+    }
 
-    if (requesterRole !== 'ADMIN') {
-      if (course.teacherId !== requesterId) {
+    if (!isPrimaryManager) {
+      if (requesterRole !== 'TEACHER' || course.teacherId !== requesterId) {
         return res.status(403).json({ message: 'Forbidden: You do not own this course' });
       }
     }
@@ -272,7 +350,11 @@ export const createExam = async (req: AuthRequest, res: Response) => {
       await linkQuestionAssetsToAssessment(exam.id, exam.questions as any[]);
     }
 
-    io.to(`course:${courseId}`).emit('exam_created', exam);
+    // SEC-02: Never broadcast unsanitized answer keys over Socket.IO course rooms
+    io.to(`course:${courseId}`).emit('exam_created', {
+      ...exam,
+      questions: sanitizeQuestionsForStudent(exam.questions as any)
+    });
     
     // Notify enrolled students and their parents
     const { notifyCourseStudents } = await import('../utils/notification.helper.js');
@@ -297,25 +379,36 @@ export const updateExam = async (req: AuthRequest, res: Response) => {
     const { id } = req.params;
     const requesterRole = (req.user?.role || '').toUpperCase();
     const requesterId = req.user?.userId;
+    const institutionId = resolveExamInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
 
     const validatedData = createExamSchema.parse(req.body);
     const { title, courseId, duration, questions, requiresCamera, startTime, endTime, randomization, passingScore, allowExternalStudents, allowedIps } = validatedData;
     
-    // Ensure the exam exists
+    // Ensure the exam exists and belongs to caller's institution
     const existing = await db.exam.findUnique({ where: { id }, include: { course: true } });
     if (!existing) return res.status(404).json({ message: 'Exam not found' });
+    if (!existing.course || existing.course.institutionId !== institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution exam update is prohibited' });
+    }
 
-    if (requesterRole !== 'ADMIN' && existing.course.teacherId !== requesterId) {
+    if (!isPrimaryManager && (requesterRole !== 'TEACHER' || existing.course.teacherId !== requesterId)) {
       return res.status(403).json({ message: 'Forbidden: You do not own this exam' });
     }
 
-    // If they are changing the courseId, verify they own the new course too
-    if (existing.courseId !== courseId && requesterRole !== 'ADMIN') {
-       const newCourse = await db.course.findUnique({ where: { id: courseId } });
-       if (!newCourse) return res.status(404).json({ message: 'New course not found' });
-       if (newCourse.teacherId !== requesterId) {
-         return res.status(403).json({ message: 'Forbidden: You do not own the target course' });
-       }
+    // If changing courseId, verify target course exists and belongs to same institution (and teacher if non-PM)
+    if (existing.courseId !== courseId) {
+      const newCourse = await db.course.findUnique({ where: { id: courseId } });
+      if (!newCourse) return res.status(404).json({ message: 'New course not found' });
+      if (newCourse.institutionId !== institutionId) {
+        return res.status(403).json({ message: 'Forbidden: Cannot reassign exam to another institution' });
+      }
+      if (!isPrimaryManager && newCourse.teacherId !== requesterId) {
+        return res.status(403).json({ message: 'Forbidden: You do not own the target course' });
+      }
     }
 
     const updateData = {
@@ -386,7 +479,11 @@ export const updateExam = async (req: AuthRequest, res: Response) => {
       await linkQuestionAssetsToAssessment(id, updatedExam.questions as any[]);
     }
 
-    io.to(`course:${updatedExam.courseId}`).emit('exam_updated', updatedExam);
+    // SEC-02: Never broadcast unsanitized answer keys over Socket.IO course rooms
+    io.to(`course:${updatedExam.courseId}`).emit('exam_updated', {
+      ...updatedExam,
+      questions: sanitizeQuestionsForStudent(updatedExam.questions as any)
+    });
 
     // Notify enrolled students and their parents
     const { notifyCourseStudents } = await import('../utils/notification.helper.js');
@@ -753,6 +850,11 @@ export const deleteExam = async (req: AuthRequest, res: Response) => {
     const { id } = req.params;
     const requesterRole = (req.user?.role || '').toUpperCase();
     const requesterId = req.user?.userId;
+    const institutionId = resolveExamInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
 
     const exam = await db.exam.findUnique({
       where: { id },
@@ -762,8 +864,11 @@ export const deleteExam = async (req: AuthRequest, res: Response) => {
     if (!exam) {
       return res.status(404).json({ message: 'Exam not found' });
     }
+    if (!exam.course || exam.course.institutionId !== institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution exam deletion is prohibited' });
+    }
 
-    if (requesterRole !== 'ADMIN' && exam.course.teacherId !== requesterId) {
+    if (!isPrimaryManager && (requesterRole !== 'TEACHER' || exam.course.teacherId !== requesterId)) {
       return res.status(403).json({ message: 'Insufficient permissions to delete this exam' });
     }
 

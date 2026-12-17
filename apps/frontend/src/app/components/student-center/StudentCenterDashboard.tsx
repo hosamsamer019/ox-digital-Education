@@ -17,6 +17,8 @@ import CourseDetailsPage from './CourseDetailsPage';
 import VideoPlayerPage from './VideoPlayerPage';
 import ResultsPage from './ResultsPage';
 import AssessmentReviewPage from '../../pages/AssessmentReviewPage';
+import BrdUnifiedLecturePage from '../student-shared/BrdUnifiedLecturePage';
+import StudentOfflineRecordsPage from '../student-shared/StudentOfflineRecordsPage';
 import { userService } from '../../services/user.service';
 import { useSmartNavigationCounters } from '../../hooks/useSmartNavigationCounters';
 
@@ -31,6 +33,7 @@ const baseMenuItems: MenuItem[] = [
   { path: '/student/center/learning-path', icon: Target, label: 'مسار التعلم', labelKey: 'studentCenterMenuLearningPath' },
   { path: '/student/center/chatbot', icon: MessageCircle, label: 'المساعد الذكي', labelKey: 'studentCenterMenuChatbot' },
   { path: '/student/center/attendance', icon: ClipboardCheck, label: 'الغياب والحضور', labelKey: 'studentCenterMenuAttendance' },
+  { path: '/student/center/offline-records', icon: FileText, label: 'سجل واجبات وامتحانات السنتر', labelKey: 'studentCenterOfflineRecords' },
   { path: '/student/center/profile', icon: Settings, label: 'إعدادات الحساب والمظهر', labelKey: 'studentCenterMenuSettings' },
 ];
 
@@ -65,6 +68,8 @@ export default function StudentCenterDashboard() {
         <Route path="/home" element={<StudentHomePage />} />
         <Route path="/courses" element={<CoursesPage />} />
         <Route path="/courses/:courseId" element={<CourseDetailsPage />} />
+        <Route path="/lecture/:lessonId" element={<BrdUnifiedLecturePage />} />
+        <Route path="/offline-records" element={<StudentOfflineRecordsPage />} />
         <Route path="/videos/:videoId" element={<VideoPlayerPage />} />
         <Route path="/subscriptions" element={<StudentSubscriptionsPage />} />
         <Route path="/homework" element={<HomeworkPage />} />

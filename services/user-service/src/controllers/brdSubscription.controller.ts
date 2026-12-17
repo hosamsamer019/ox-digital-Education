@@ -701,6 +701,20 @@ export const BrdSubscriptionController = {
       }
 
       const targetTeacherId = role === 'TEACHER' ? teacherId : (req.query.teacherId as string || teacherId);
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+
+      if (isPrimaryManager && targetTeacherId && targetTeacherId !== teacherId) {
+        const targetTeacher = await db.user.findFirst({
+          where: { id: targetTeacherId, institutionId, deletedAt: null },
+          select: { id: true }
+        });
+        if (!targetTeacher) {
+          return res.status(403).json({ message: 'Forbidden: Teacher does not belong to your institution' });
+        }
+      }
 
       // Get active (non-cancelled) payments for this teacher through receipts
       const receipts = await db.branchSequentialReceipt.findMany({
@@ -928,7 +942,10 @@ export const BrdSubscriptionController = {
         return res.status(400).json({ message: 'Branch name and code are required' });
       }
 
-      const institutionId = req.user?.institutionId || 'inst_idor_a_91xnz3';
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
 
       const existing = await db.branch.findUnique({
         where: { institutionId_code: { institutionId, code } }
@@ -964,8 +981,21 @@ export const BrdSubscriptionController = {
         return res.status(403).json({ message: 'Forbidden' });
       }
 
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+
       const { id } = req.params;
       const { name, address, phone } = req.body;
+
+      const existingBranch = await db.branch.findFirst({
+        where: { id, institutionId },
+        select: { id: true }
+      });
+      if (!existingBranch) {
+        return res.status(404).json({ message: 'Branch not found in your institution' });
+      }
 
       const branch = await db.branch.update({
         where: { id },
@@ -992,7 +1022,20 @@ export const BrdSubscriptionController = {
         return res.status(403).json({ message: 'Forbidden' });
       }
 
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+
       const { id } = req.params;
+
+      const existingBranch = await db.branch.findFirst({
+        where: { id, institutionId },
+        select: { id: true }
+      });
+      if (!existingBranch) {
+        return res.status(404).json({ message: 'Branch not found in your institution' });
+      }
 
       const branch = await db.branch.update({
         where: { id },
@@ -1384,11 +1427,24 @@ export const BrdSubscriptionController = {
         return res.status(403).json({ message: 'Forbidden' });
       }
 
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+
       const { studentId } = req.params;
       const { toTeacherId, reason } = req.body;
 
       if (!toTeacherId) {
         return res.status(400).json({ message: 'toTeacherId is required' });
+      }
+
+      const [studentInTenant, teacherInTenant] = await Promise.all([
+        db.user.findFirst({ where: { id: studentId, institutionId, deletedAt: null }, select: { id: true } }),
+        db.user.findFirst({ where: { id: toTeacherId, institutionId, deletedAt: null }, select: { id: true } })
+      ]);
+      if (!studentInTenant || !teacherInTenant) {
+        return res.status(403).json({ message: 'Forbidden: Student and target teacher must belong to your institution' });
       }
 
       const transfer = await BrdSubscriptionService.transferStudentTeacher(
@@ -1419,11 +1475,23 @@ export const BrdSubscriptionController = {
         const enrollment = await db.studentTeacher.findUnique({
           where: { studentId_teacherId: { studentId, teacherId: requesterId as string } }
         });
-        if (!enrollment) {
-          return res.status(403).json({ message: 'Forbidden: You do not teach this student' });
+        if (!enrollment || enrollment.status !== 'ACTIVE') {
+          return res.status(403).json({ message: 'Forbidden: You do not actively teach this student' });
         }
       } else if (!isAuthorizedPrimaryManager(req.user)) {
         return res.status(403).json({ message: 'Forbidden' });
+      } else {
+        const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+        if (!institutionId) {
+          return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+        }
+        const studentInTenant = await db.user.findFirst({
+          where: { id: studentId, institutionId },
+          select: { id: true }
+        });
+        if (!studentInTenant) {
+          return res.status(403).json({ message: 'Forbidden: Student does not belong to your institution' });
+        }
       }
 
       const logs = await db.studentAuditLog.findMany({
@@ -1458,6 +1526,18 @@ export const BrdSubscriptionController = {
         return res.status(400).json({ message: 'teacherId, grade, price, and effectiveMonth are required' });
       }
 
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+      const targetTeacher = await db.user.findFirst({
+        where: { id: teacherId, institutionId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!targetTeacher) {
+        return res.status(403).json({ message: 'Forbidden: Teacher does not belong to your institution' });
+      }
+
       const record = await BrdSubscriptionService.setTeacherGradePrice(
         req.user?.userId as string,
         { teacherId, grade, price: Number(price), effectiveMonth, reason }
@@ -1478,6 +1558,18 @@ export const BrdSubscriptionController = {
       const { teacherId, lastGraceDay, lockDay, lockMessageAr, lockMessageEn } = req.body;
       if (!teacherId) {
         return res.status(400).json({ message: 'teacherId is required' });
+      }
+
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+      const targetTeacher = await db.user.findFirst({
+        where: { id: teacherId, institutionId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!targetTeacher) {
+        return res.status(403).json({ message: 'Forbidden: Teacher does not belong to your institution' });
       }
 
       const settings = await BrdSubscriptionService.setTeacherSettings(teacherId, {
@@ -1504,6 +1596,18 @@ export const BrdSubscriptionController = {
       const { teacherId, reason } = req.body;
       if (!studentId || !teacherId || !reason) {
         return res.status(400).json({ message: 'studentId, teacherId, and reason are required' });
+      }
+
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+      const [studentInTenant, teacherInTenant] = await Promise.all([
+        db.user.findFirst({ where: { id: studentId, institutionId, deletedAt: null }, select: { id: true } }),
+        db.user.findFirst({ where: { id: teacherId, institutionId, deletedAt: null }, select: { id: true } })
+      ]);
+      if (!studentInTenant || !teacherInTenant) {
+        return res.status(403).json({ message: 'Forbidden: Student and teacher must belong to your institution' });
       }
 
       const updated = await BrdSubscriptionService.grantManagerException(
@@ -1533,13 +1637,27 @@ export const BrdSubscriptionController = {
         return res.status(400).json({ message: 'cancellationReason is required' });
       }
 
-      const result = await BrdSubscriptionService.cancelPayment(
-        { id: req.user?.userId as string, role },
-        paymentId,
-        cancellationReason
-      );
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+      const paymentRecord = await db.subscriptionPayment.findUnique({
+        where: { id: paymentId },
+        include: { student: { select: { institutionId: true } } }
+      });
+      if (!paymentRecord || paymentRecord.student?.institutionId !== institutionId) {
+        return res.status(404).json({ message: 'Payment not found in your institution' });
+      }
 
-      return res.json({ success: true, result });
+      // Dual-Control Enforcement (Phase 1.2 / B2):
+      // Unilateral Manager cancellation bypasses required Accountant approval.
+      // Because the legacy BRD SubscriptionPayment table lacks a dual-control pending-approval
+      // state, fail closed until Phase 2 consolidates BRD payments into Core reversals.
+      return res.status(409).json({
+        success: false,
+        error: 'DUAL_CONTROL_REQUIRED',
+        message: 'Unilateral BRD payment cancellation is disabled under dual-control policy. Reversals must follow Manager-request and Accountant-approval via the Institutional Accounting Core.'
+      });
     } catch (err: any) {
       return res.status(500).json({ message: 'Error cancelling payment', error: err.message });
     }
@@ -1557,22 +1675,23 @@ export const BrdSubscriptionController = {
     try {
       const role = (req.user?.role || '').toUpperCase();
       const branchId = req.user?.branchId;
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
 
       if (role !== 'ACCOUNTANT') {
         return res.status(403).json({ message: 'Forbidden: Accountant access only' });
       }
 
-      if (!branchId) {
-        return res.status(400).json({ message: 'Accountant has no assigned branch' });
+      if (!branchId || !institutionId) {
+        return res.status(403).json({ message: 'Accountant has no assigned branch or institution context' });
       }
 
-      const branch = await db.branch.findUnique({
-        where: { id: branchId },
+      const branch = await db.branch.findFirst({
+        where: { id: branchId, institutionId },
         select: { id: true, name: true, code: true, status: true }
       });
 
       const branchTeachers = await db.user.findMany({
-        where: { branchId, role: 'TEACHER', deletedAt: null },
+        where: { institutionId, branchId, role: 'TEACHER', deletedAt: null },
         select: {
           id: true,
           name: true,
@@ -1618,18 +1737,19 @@ export const BrdSubscriptionController = {
     try {
       const role = (req.user?.role || '').toUpperCase();
       const branchId = req.user?.branchId;
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
 
       if (role !== 'ACCOUNTANT') {
         return res.status(403).json({ message: 'Forbidden: Accountant access only' });
       }
 
-      if (!branchId) {
-        return res.status(400).json({ message: 'Accountant has no assigned branch' });
+      if (!branchId || !institutionId) {
+        return res.status(403).json({ message: 'Accountant has no assigned branch or institution context' });
       }
 
-      // 1. Fetch teachers assigned to this branch
+      // 1. Fetch teachers assigned to this branch and institution
       const branchTeachers = await db.user.findMany({
-        where: { branchId, role: 'TEACHER', deletedAt: null },
+        where: { institutionId, branchId, role: 'TEACHER', deletedAt: null },
         select: { id: true, name: true, email: true }
       });
 
@@ -1744,8 +1864,14 @@ export const BrdSubscriptionController = {
         return res.status(403).json({ message: 'Forbidden' });
       }
 
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+
       const includeCancelled = req.query.includeCancelled === 'true';
       const whereClause: any = includeCancelled ? {} : { payment: { status: 'CONFIRMED' } };
+      whereClause.student = { institutionId };
       if (role === 'ACCOUNTANT') {
         if (!branchId) return res.status(403).json({ message: 'Accountant has no assigned branch' });
         if (req.query.branchId && String(req.query.branchId) !== branchId) {
@@ -1753,6 +1879,13 @@ export const BrdSubscriptionController = {
         }
         whereClause.branchId = branchId;
       } else if (req.query.branchId && req.query.branchId !== 'ALL') {
+        const requestedBranch = await db.branch.findFirst({
+          where: { id: String(req.query.branchId), institutionId },
+          select: { id: true }
+        });
+        if (!requestedBranch) {
+          return res.status(403).json({ message: 'Forbidden: Branch does not belong to your institution' });
+        }
         whereClause.branchId = String(req.query.branchId);
       }
 
@@ -1880,7 +2013,18 @@ export const BrdSubscriptionController = {
           return res.status(403).json({ message: 'Forbidden: Teachers can only query access for their own courses' });
         }
       } else if (isAuthorizedPrimaryManager(req.user)) {
+        const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+        if (!institutionId) {
+          return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+        }
         studentId = (req.query.studentId as string) || userId;
+        const [studentInTenant, teacherInTenant] = await Promise.all([
+          db.user.findFirst({ where: { id: studentId, institutionId }, select: { id: true } }),
+          db.user.findFirst({ where: { id: teacherId, institutionId }, select: { id: true } })
+        ]);
+        if (!studentInTenant || !teacherInTenant) {
+          return res.status(403).json({ message: 'Forbidden: Target student or teacher does not belong to your institution' });
+        }
       } else if (!['ONLINE_STUDENT', 'CENTER_STUDENT', 'STUDENT'].includes(role)) {
         return res.status(403).json({ message: 'Forbidden' });
       }
@@ -1959,7 +2103,7 @@ export const BrdSubscriptionController = {
       const receipt = await db.branchSequentialReceipt.findUnique({
         where: { id },
         include: {
-          student: { select: { id: true, name: true, gradeLevel: true, parentId: true } },
+          student: { select: { id: true, name: true, gradeLevel: true, parentId: true, institutionId: true } },
           teacher: { select: { id: true, name: true } },
           accountant: { select: { id: true, name: true } },
           payment: true
@@ -1970,8 +2114,16 @@ export const BrdSubscriptionController = {
         return res.status(404).json({ message: 'Receipt not found' });
       }
 
-      // Anti-IDOR Authorization Check
-      if (role === 'ONLINE_STUDENT' || role === 'CENTER_STUDENT') {
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+      if (!receipt.student?.institutionId || receipt.student.institutionId !== institutionId) {
+        return res.status(403).json({ message: 'Forbidden: Receipt does not belong to your institution' });
+      }
+
+      // Anti-IDOR Authorization Check (fail-closed)
+      if (role === 'ONLINE_STUDENT' || role === 'CENTER_STUDENT' || role === 'STUDENT') {
         if (receipt.studentId !== userId) {
           return res.status(403).json({ message: 'Forbidden: You cannot access receipts of another student' });
         }
@@ -1984,9 +2136,15 @@ export const BrdSubscriptionController = {
           return res.status(403).json({ message: 'Forbidden: You cannot access receipts of another teacher' });
         }
       } else if (role === 'ACCOUNTANT') {
-        if (receipt.branchId !== req.user?.branchId) {
+        if (!req.user?.branchId || receipt.branchId !== req.user.branchId) {
           return res.status(403).json({ message: 'Forbidden: Receipt belongs to another branch' });
         }
+      } else if (isAuthorizedPrimaryManager(req.user)) {
+        if (!institutionId || receipt.student?.institutionId !== institutionId) {
+          return res.status(403).json({ message: 'Forbidden: Receipt does not belong to your institution' });
+        }
+      } else {
+        return res.status(403).json({ message: 'Forbidden: Unauthorized role for receipt access' });
       }
 
       return res.json({ success: true, receipt });
@@ -2365,11 +2523,16 @@ export const BrdSubscriptionController = {
         return res.status(403).json({ message: 'Forbidden: Only Primary Managers can remove users profile pictures' });
       }
 
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+
       const { userId } = req.params;
       const { reason } = req.body;
 
-      const user = await db.user.findUnique({ where: { id: userId } });
-      if (!user) return res.status(404).json({ message: 'User not found' });
+      const user = await db.user.findFirst({ where: { id: userId, institutionId } });
+      if (!user) return res.status(404).json({ message: 'User not found in your institution' });
 
       // Clean up disk avatar file if present
       if (user.profilePictureUrl) {
@@ -2419,11 +2582,16 @@ export const BrdSubscriptionController = {
         return res.status(403).json({ message: 'Forbidden' });
       }
 
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+      }
+
       const { dateStr } = req.body;
       const refDate = dateStr ? new Date(dateStr) : new Date();
 
-      const result = await runBrdDailyLockEvaluation(refDate);
-      return res.json({ success: true, result });
+      const result = await runBrdDailyLockEvaluation(refDate, institutionId);
+      return res.json({ success: true, institutionId, result });
     } catch (err: any) {
       return res.status(500).json({ message: 'Scheduler trigger failed', error: err.message });
     }

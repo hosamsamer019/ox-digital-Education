@@ -11,12 +11,14 @@ import {
   syncAttempt,
   reportViolation
 } from '../controllers/exam.controller.js';
+import { tenantContextMiddleware } from '@shared/utils';
 import { verifyToken, checkRole } from '../middlewares/auth.middleware.js';
 
 const router = Router();
 
-// All exam routes require authentication
+// All exam routes require authentication and authoritative tenant isolation
 router.use(verifyToken);
+router.use(tenantContextMiddleware({ requireTenant: true }));
 
 router.get('/', getAllExams);
 router.post('/', checkRole(['teacher', 'admin']), createExam);

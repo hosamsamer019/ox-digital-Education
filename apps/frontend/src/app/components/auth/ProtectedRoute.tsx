@@ -17,8 +17,11 @@ export default function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
     return <Navigate to="/first-login/change-password" replace />;
   }
 
-  // Intercept restricted students and redirect them to dedicated restriction screen
-  if (user.role === 'CENTER_STUDENT' && user.financialAccessStatus === 'RESTRICTED') {
+  // NF-05: Intercept both CENTER_STUDENT and ONLINE_STUDENT when financially restricted
+  if (
+    (user.role === 'CENTER_STUDENT' || user.role === 'ONLINE_STUDENT') &&
+    user.financialAccessStatus === 'RESTRICTED'
+  ) {
     return <Navigate to="/financial-restricted" replace />;
   }
 

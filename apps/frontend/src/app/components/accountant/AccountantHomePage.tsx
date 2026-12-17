@@ -77,10 +77,22 @@ export default function AccountantHomePage() {
     toast.success(t('تم تحديث بيانات العمليات اليومية بنجاح'));
   };
 
-  // Compute live operational totals
-  const totalCollectionsToday = useMemo(() => {
-    return receiptsList.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  // Compute live operational totals (today in Africa/Cairo timezone)
+  const todayReceipts = useMemo(() => {
+    const cairoFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' });
+    const cairoToday = cairoFormatter.format(new Date());
+    return receiptsList.filter((r) => {
+      if (!r.createdAt) return false;
+      return cairoFormatter.format(new Date(r.createdAt)) === cairoToday;
+    });
   }, [receiptsList]);
+
+  const totalCollectionsToday = useMemo(() => {
+    return todayReceipts.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  }, [todayReceipts]);
+
+  const activeBranchName = cashboxes[0]?.branch?.name || '';
+  const activeBranchCode = cashboxes[0]?.branch?.code || '';
 
   const totalTillLiquidity = useMemo(() => {
     return cashboxes.reduce((sum, c) => sum + Number(c.currentBalance || 0), 0);
@@ -109,7 +121,7 @@ export default function AccountantHomePage() {
               {t('مكتب العمليات المالية والمحاسبية للفرع')}
             </h1>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-[#9e1b1b] dark:bg-rose-950/40 dark:text-rose-300 border border-rose-300/40">
-              {t('الفرع الرئيسي (الدقي)')}
+              {cashboxes[0]?.branch?.name || t('الفرع المعتمد')}
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
@@ -162,7 +174,7 @@ export default function AccountantHomePage() {
             {totalCollectionsToday.toLocaleString('ar-EG', { minimumFractionDigits: 2 })} {t('ج.م')}
           </div>
           <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold flex items-center justify-between">
-            <span>{receiptsList.length} {t('إيصالاً صادراً')}</span>
+            <span>{todayReceipts.length} {t('إيصالاً صادراً اليوم')}</span>
             <span className="font-mono text-[10px] px-1 bg-muted text-muted-foreground rounded">{t('سجل رسمي')}</span>
           </div>
         </div>
@@ -179,8 +191,8 @@ export default function AccountantHomePage() {
             {totalTillLiquidity.toLocaleString('ar-EG', { minimumFractionDigits: 2 })} {t('ج.م')}
           </div>
           <div className="text-[11px] text-blue-700 dark:text-blue-400 font-semibold flex items-center justify-between">
-            <span>{cashboxes.length > 0 ? `${cashboxes.length} ${t('خزينة نشطة')}` : t('خزينة الفرع الرئيسية')}</span>
-            <span className="font-mono text-[10px] px-1 bg-muted text-muted-foreground rounded">CB-MAIN-01</span>
+            <span>{cashboxes.length > 0 ? `${cashboxes.length} ${t('خزينة نشطة')}` : t('لا توجد خزينة مسجلة')}</span>
+            <span className="font-mono text-[10px] px-1 bg-muted text-muted-foreground rounded">{cashboxes[0]?.code || '—'}</span>
           </div>
         </div>
 
@@ -214,7 +226,7 @@ export default function AccountantHomePage() {
           </div>
           <div className="text-[11px] text-muted-foreground font-semibold flex items-center justify-between">
             <span>{t('ترقيم متسلسل للفرع')}</span>
-            <span className="font-mono text-[10px] px-1 bg-muted text-muted-foreground rounded">REC-DK-01</span>
+            <span className="font-mono text-[10px] px-1 bg-muted text-muted-foreground rounded">{activeBranchCode || t('متسلسل')}</span>
           </div>
         </div>
       </div>
@@ -235,7 +247,7 @@ export default function AccountantHomePage() {
                 className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted/60 text-muted-foreground border border-border/60"
               >
                 <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                  {cb.code || 'CB-MAIN-01'}
+                  {cb.code || '—'}
                 </span>
                 <span className="text-slate-500">|</span>
                 <span className="font-black text-foreground">
@@ -247,8 +259,8 @@ export default function AccountantHomePage() {
               </div>
             ))
           ) : (
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted/60 text-muted-foreground border border-border/60 font-mono text-xs">
-              {t('CB-MAIN-01 | 0.00 ج.م | نشطة ومؤمنة')}
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted/60 text-muted-foreground border border-border/60 text-xs">
+              {t('لا توجد خزينة مسجلة لهذا الفرع بعد')}
             </div>
           )}
         </div>
@@ -283,7 +295,7 @@ export default function AccountantHomePage() {
             <ul className="space-y-2.5 pr-2">
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{t('إصدار إيصال تسلسلي رسمي غير قابل للتكرار خاص بالفرع (REC-DK-01-xxxxx).')}</span>
+                <span>{t('إصدار إيصال تسلسلي رسمي غير قابل للتكرار خاص بالفرع.')}</span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -319,7 +331,7 @@ export default function AccountantHomePage() {
                 {t('سجل إيصالات التحصيل الصادرة للفرع (Branch Receipts)')}
               </h2>
               <span className="text-[11px] text-slate-500">
-                {t('الإيصالات المتسلسلة المعتمدة المسجلة لفرع الدقي')}
+                {activeBranchName ? `${t('الإيصالات المتسلسلة المعتمدة —')} ${activeBranchName}` : t('الإيصالات المتسلسلة المعتمدة للفرع')}
               </span>
             </div>
             <button
@@ -414,7 +426,7 @@ export default function AccountantHomePage() {
               <h3 className="text-lg font-black text-foreground">
                 {t('أكاديمية أوكس التعليمية')}
               </h3>
-              <p className="text-xs text-slate-500">{t('فرع الدقي الرئيسي — قسم الحسابات')}</p>
+              <p className="text-xs text-slate-500">{activeBranchName ? `${activeBranchName} — ${t('قسم الحسابات')}` : t('قسم الحسابات بالفرع')}</p>
             </div>
 
             <div className="space-y-2 text-xs">

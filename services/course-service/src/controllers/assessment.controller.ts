@@ -3,6 +3,7 @@ import { db, AttemptStatus } from '../../../../packages/database/src/index.js';
 import { AuthRequest } from '../middlewares/auth.middleware.js';
 import { normalizeAnswer } from '../utils/answerNormalizer.js';
 import { uploadBuffer, deleteFile, validateImageSignature } from '../services/storage.adapter.js';
+import { validateMagicBytes } from '../middlewares/upload.middleware.js';
 import { runTemporaryAssetCleanup } from '../jobs/assetCleanup.job.js';
 import { logger } from '@shared/utils';
 
@@ -15,6 +16,7 @@ export function sanitizeQuestionsForStudent(questions: any[] | null | undefined)
       generationLogic,
       solutionSteps,
       solutionExplanation,
+      explanation,
       validationStatus,
       imageStorageKey,
       imageAssetId,
@@ -24,44 +26,82 @@ export function sanitizeQuestionsForStudent(questions: any[] | null | undefined)
   });
 }
 
+function getCallerInstitutionId(req: AuthRequest): string | null {
+  const inst = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+  return typeof inst === 'string' && inst.trim() ? inst.trim() : null;
+}
+
+function isCanonicalPrimaryManager(req: AuthRequest): boolean {
+  const role = (req.user?.role || '').toUpperCase();
+  return (role === 'ADMIN' || role === 'PRIMARY_MANAGER') && req.user?.isPrimaryManager === true;
+}
+
+function resolveAssessmentInstitutionId(assessment: { course?: { institutionId?: string | null } | null; teacher?: { institutionId?: string | null } | null } | null | undefined): string | null {
+  return assessment?.course?.institutionId || assessment?.teacher?.institutionId || null;
+}
+
 /**
- * Validates if the user is enrolled or authorized to access the course's assessment
+ * Validates if the user is enrolled or authorized to access the course's assessment (institution-scoped, fail-closed)
  */
-async function validateEnrollment(userId: string, role: string, courseId?: string, isGuest = false, assessmentId?: string): Promise<string | null> {
+async function validateEnrollment(
+  userId: string,
+  role: string,
+  courseId?: string,
+  isGuest = false,
+  assessmentId?: string,
+  callerInstitutionId?: string | null,
+  callerIsPrimaryManager = false,
+  scopedTokenAssessmentId?: string | null
+): Promise<string | null> {
   const upperRole = (role || '').toUpperCase();
-  if (upperRole === 'ADMIN') return null;
-  if (upperRole === 'TEACHER') {
-    if (!courseId) return null;
-    const course = await db.course.findUnique({ where: { id: courseId } });
-    if (course?.teacherId === userId) return null;
-    return 'NOT_TEACHER';
-  }
   if ((isGuest || upperRole === 'EXTERNAL_STUDENT') && assessmentId) {
+    // Phase 1.8 adversarial fix: external/guest token MUST match the exact requested assessmentId
+    if (!scopedTokenAssessmentId || scopedTokenAssessmentId !== assessmentId) {
+      return 'CROSS_ASSESSMENT_EXTERNAL_DENIED';
+    }
     const assessment = await db.assessment.findUnique({ where: { id: assessmentId } });
     if (assessment?.allowExternalStudents) return null;
     return 'GUEST_NOT_ALLOWED';
   }
+  if (!callerInstitutionId) {
+    return 'MISSING_INSTITUTION_CONTEXT';
+  }
+  if (upperRole === 'ADMIN' || upperRole === 'PRIMARY_MANAGER') {
+    if (!callerIsPrimaryManager) return 'PRIMARY_MANAGER_REQUIRED';
+    if (!courseId) return 'MISSING_COURSE_CONTEXT';
+    const course = await db.course.findUnique({ where: { id: courseId }, select: { institutionId: true } });
+    if (!course || course.institutionId !== callerInstitutionId) return 'CROSS_INSTITUTION_DENIED';
+    return null;
+  }
+  if (upperRole === 'TEACHER') {
+    if (!courseId) return 'MISSING_COURSE_CONTEXT';
+    const course = await db.course.findUnique({ where: { id: courseId }, select: { teacherId: true, institutionId: true } });
+    if (course && course.teacherId === userId && course.institutionId === callerInstitutionId) return null;
+    return 'NOT_TEACHER';
+  }
   if (upperRole.includes('STUDENT')) {
-    if (!courseId) return null;
+    if (!courseId) return 'MISSING_COURSE_CONTEXT';
+    const course = await db.course.findUnique({ where: { id: courseId }, select: { id: true, institutionId: true, price: true, status: true, deletedAt: true } });
+    if (!course || course.institutionId !== callerInstitutionId) return 'CROSS_INSTITUTION_DENIED';
+    if ((course.status && course.status !== 'PUBLISHED') || course.deletedAt) return 'COURSE_ARCHIVED_OR_NOT_PUBLISHED';
+
     const enrollment = await db.courseEnrollment.findUnique({
       where: { studentId_courseId: { studentId: userId, courseId } }
     });
     if (enrollment) return null;
 
-    if (assessmentId) {
-      const assessment = await db.assessment.findUnique({ where: { id: assessmentId } });
-      if (assessment?.allowExternalStudents) return null;
-    }
-
-    const course = await db.course.findUnique({ where: { id: courseId } });
-    if (course && (course.price === 0 || !course.price)) {
+    if (course.price === 0 || !course.price) {
       try {
         await db.courseEnrollment.create({
           data: { studentId: userId, courseId }
         });
         return null;
-      } catch (e) {
-        return null;
+      } catch (e: any) {
+        // Phase 1.12 (PAY-05): Fail closed on DB errors — only treat unique-constraint race (P2002) as already enrolled
+        if (e?.code === 'P2002') {
+          return null;
+        }
+        return 'ENROLLMENT_VERIFICATION_FAILED';
       }
     }
 
@@ -73,31 +113,168 @@ async function validateEnrollment(userId: string, role: string, courseId?: strin
 /**
  * GET /api/assessments
  */
+import { isTeacherScopedStudentAccessAllowed } from '../utils/enrollment.js';
+
+/**
+ * Middleware: Enforces teacher-scoped financial access on student assessment routes.
+ * Authoritatively resolves the assessment's teacherId from the database (never trusting client IDs).
+ * A student locked under Teacher A is blocked from Teacher A's assessments while retaining access
+ * to Teacher B's assessments if Teacher B's link is ACTIVE/GRACE_PERIOD or has a valid exception.
+ */
+export const enforceAssessmentTeacherFinancialAccess = async (
+  req: AuthRequest,
+  res: Response,
+  next: any
+) => {
+  try {
+    const role = (req.user?.role || '').toUpperCase();
+    const isExternalOrGuest = !!(
+      req.user?.isGuest ||
+      req.user?.isExternalStudent ||
+      role === 'EXTERNAL_STUDENT'
+    );
+    if (isExternalOrGuest) return next();
+
+    if (role !== 'CENTER_STUDENT' && role !== 'ONLINE_STUDENT' && role !== 'STUDENT') {
+      return next();
+    }
+
+    const studentId = req.user?.userId;
+    const assessmentId = req.params?.id;
+    if (!studentId || !assessmentId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing student or assessment identifier' });
+    }
+
+    const assessment = await db.assessment.findUnique({
+      where: { id: assessmentId },
+      select: {
+        id: true,
+        teacherId: true,
+        course: { select: { institutionId: true } },
+        teacher: { select: { institutionId: true } }
+      }
+    });
+    if (!assessment) {
+      return res.status(404).json({ message: 'Assessment not found' });
+    }
+
+    const assessmentInstitutionId = assessment.course?.institutionId || assessment.teacher?.institutionId || null;
+    const userInstitutionId = getCallerInstitutionId(req);
+    if (!assessmentInstitutionId || !userInstitutionId || assessmentInstitutionId !== userInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution assessment access denied' });
+    }
+
+    const teacherLink = assessment.teacherId
+      ? await db.studentTeacher.findUnique({
+          where: {
+            studentId_teacherId: {
+              studentId,
+              teacherId: assessment.teacherId
+            }
+          },
+          select: {
+            status: true,
+            accessStatus: true,
+            exceptionActiveUntil: true
+          }
+        })
+      : null;
+
+    const allowed = isTeacherScopedStudentAccessAllowed(
+      role,
+      req.user?.financialAccessStatus,
+      teacherLink
+    );
+
+    if (!allowed) {
+      return res.status(403).json({
+        message: 'تم تعليق الوصول إلى تقييمات هذا المعلم بسبب تأخر الرسوم الشهرية. يرجى مراجعة الخزينة للسداد واستعادة الخدمة.',
+        code: 'FINANCIAL_RESTRICTED',
+        teacherId: assessment.teacherId,
+        requiresPayment: true
+      });
+    }
+
+    return next();
+  } catch (error: any) {
+    return res.status(500).json({ message: 'Failed to verify assessment financial access' });
+  }
+};
+
 export const getAllAssessments = async (req: AuthRequest, res: Response) => {
   try {
-    let whereClause: any = {};
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    const requesterRole = (req.user?.role || '').toUpperCase();
+    const isPM = isCanonicalPrimaryManager(req);
+    if ((requesterRole === 'ADMIN' || requesterRole === 'PRIMARY_MANAGER') && !isPM) {
+      return res.status(403).json({ message: 'Forbidden: Canonical Primary Manager required' });
+    }
+
+    // Phase 1.8 (SEC-02), Phase 1.12 (PAY-05) & Phase 1.13 (M1): Explicitly allow ONLY canonical Primary Manager,
+    // Teacher, and Student roles to list assessments (reject PARENT, ACCOUNTANT, and unknown roles with 403).
+    const isStudentRequester =
+      requesterRole === 'CENTER_STUDENT' || requesterRole === 'ONLINE_STUDENT' || requesterRole === 'STUDENT';
+    if (!isPM && requesterRole !== 'TEACHER' && !isStudentRequester) {
+      return res.status(403).json({ message: 'Forbidden: Role is not authorized to list assessments' });
+    }
+    const whereClause: any = {
+      course: isStudentRequester
+        ? {
+            institutionId: callerInstitutionId,
+            status: 'PUBLISHED',
+            deletedAt: null,
+            enrollments: { some: { studentId: req.user!.userId } },
+          }
+        : { institutionId: callerInstitutionId }
+    };
     const { type, courseId } = req.query;
     
     if (type) whereClause.type = type;
     if (courseId) whereClause.courseId = courseId;
     
-    if (req.user!.role === 'TEACHER') {
+    if (requesterRole === 'TEACHER') {
       whereClause.teacherId = req.user!.userId;
     }
 
-    const assessments = await db.assessment.findMany({
+    let assessments = await db.assessment.findMany({
       where: whereClause,
       include: { _count: { select: { attempts: true } } },
       orderBy: { createdAt: 'desc' }
     });
 
-    if (req.user!.role !== 'TEACHER' && req.user!.role !== 'ADMIN') {
-      assessments.forEach(a => {
-        a.questions = sanitizeQuestionsForStudent(a.questions as any);
+    if (requesterRole === 'CENTER_STUDENT' || requesterRole === 'ONLINE_STUDENT' || requesterRole === 'STUDENT') {
+      const teacherLinks = await db.studentTeacher.findMany({
+        where: { studentId: req.user!.userId, status: 'ACTIVE' },
+        select: { teacherId: true, status: true, accessStatus: true, exceptionActiveUntil: true }
+      });
+      const linkByTeacher = new Map(teacherLinks.map(l => [l.teacherId, l]));
+      assessments = assessments.filter(a => {
+        if (!a.teacherId) return true;
+        return isTeacherScopedStudentAccessAllowed(
+          requesterRole,
+          req.user?.financialAccessStatus,
+          linkByTeacher.get(a.teacherId) || null
+        );
       });
     }
 
-    res.json({ data: assessments, total: assessments.length });
+    // Only owning teachers or canonical Primary Managers receive unsanitized questions/answer keys and access config
+    const canViewAnswerKeys = requesterRole === 'TEACHER' || isPM;
+    const safeAssessments = canViewAnswerKeys
+      ? assessments
+      : assessments.map((a: any) => {
+          const { examAccessCode: _code, allowedIps: _ips, ...safeRest } = a;
+          return {
+            ...safeRest,
+            questions: sanitizeQuestionsForStudent(a.questions as any),
+          };
+        });
+
+    res.json({ data: safeAssessments, total: safeAssessments.length });
   } catch (error: any) {
     res.status(500).json({ message: 'Error fetching assessments', error: error.message });
   }
@@ -109,16 +286,45 @@ export const getAllAssessments = async (req: AuthRequest, res: Response) => {
 export const getAssessment = async (req: AuthRequest, res: Response) => {
   try {
     const assessment = await db.assessment.findUnique({
-      where: { id: req.params.id }
+      where: { id: req.params.id },
+      include: {
+        course: { select: { id: true, institutionId: true, teacherId: true } },
+        teacher: { select: { institutionId: true } }
+      }
     });
     if (!assessment) return res.status(404).json({ message: 'Assessment not found' });
     
     const isExternalOrGuest = !!(req.user?.isGuest || req.user?.isExternalStudent || req.user?.role === 'EXTERNAL_STUDENT');
-    const authError = await validateEnrollment(req.user?.userId || 'external', req.user?.role || '', assessment.courseId, isExternalOrGuest, assessment.id);
+    const callerInstitutionId = getCallerInstitutionId(req);
+    const isPM = isCanonicalPrimaryManager(req);
+
+    if (!isExternalOrGuest) {
+      const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+      if (!callerInstitutionId || !assessmentInstId || assessmentInstId !== callerInstitutionId) {
+        return res.status(403).json({ message: 'Forbidden: Cross-institution assessment access denied' });
+      }
+    }
+
+    const authError = await validateEnrollment(
+      req.user?.userId || 'external',
+      req.user?.role || '',
+      assessment.courseId,
+      isExternalOrGuest,
+      assessment.id,
+      callerInstitutionId,
+      isPM,
+      req.user?.assessmentId || req.user?.guestAssessmentId || null
+    );
     if (authError) return res.status(403).json({ message: 'Unauthorized access', code: authError });
 
-    if (req.user!.role !== 'TEACHER' && req.user!.role !== 'ADMIN') {
-      assessment.questions = sanitizeQuestionsForStudent(assessment.questions as any);
+    const requesterRole = (req.user?.role || '').toUpperCase();
+    const canViewAnswerKeys = isPM || (requesterRole === 'TEACHER' && assessment.teacherId === req.user?.userId);
+    if (!canViewAnswerKeys) {
+      const { examAccessCode: _code, allowedIps: _ips, ...safeAssessment } = assessment as any;
+      return res.json({
+        ...safeAssessment,
+        questions: sanitizeQuestionsForStudent(assessment.questions as any),
+      });
     }
 
     res.json(assessment);
@@ -188,22 +394,42 @@ export const startAssessment = async (req: AuthRequest, res: Response) => {
     }
 
     const studentId = req.user!.userId;
-
-    const assessment = await db.assessment.findUnique({ where: { id: assessmentId } });
-    if (!assessment) return res.status(404).json({ message: 'Assessment not found' });
-
-    // Enforce course lifecycle & archive protection (Phase II-C)
-    if (assessment.courseId) {
-      const course = await db.course.findUnique({
-        where: { id: assessment.courseId },
-        select: { id: true, status: true, deletedAt: true }
-      });
-      if (course && (course.status !== 'PUBLISHED' || course.deletedAt !== null)) {
-        return res.status(403).json({ message: 'لا يمكن بدء الاختبار لدورة مؤرشفة أو غير منشورة', code: 'COURSE_ARCHIVED_OR_NOT_PUBLISHED' });
-      }
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
     }
 
-    const authError = await validateEnrollment(studentId, req.user!.role, assessment.courseId, req.user!.isGuest, assessment.id);
+    const assessment = await db.assessment.findUnique({
+      where: { id: assessmentId },
+      include: {
+        course: { select: { id: true, institutionId: true, status: true, deletedAt: true } },
+        teacher: { select: { institutionId: true } }
+      }
+    });
+    if (!assessment) return res.status(404).json({ message: 'Assessment not found' });
+
+    // Phase 1.10 (SEC-02): Verify institution ownership BEFORE checking course publication state
+    // so cross-institution callers never learn whether a target course is published or archived.
+    const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+    if (!assessmentInstId || assessmentInstId !== callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution assessment access denied', code: 'CROSS_INSTITUTION_DENIED' });
+    }
+
+    // Enforce course lifecycle & archive protection (Phase II-C)
+    if (assessment.course && (assessment.course.status !== 'PUBLISHED' || assessment.course.deletedAt !== null)) {
+      return res.status(403).json({ message: 'لا يمكن بدء الاختبار لدورة مؤرشفة أو غير منشورة', code: 'COURSE_ARCHIVED_OR_NOT_PUBLISHED' });
+    }
+
+    const authError = await validateEnrollment(
+      studentId,
+      req.user!.role,
+      assessment.courseId,
+      req.user!.isGuest,
+      assessment.id,
+      getCallerInstitutionId(req),
+      isCanonicalPrimaryManager(req),
+      req.user?.assessmentId || req.user?.guestAssessmentId || null
+    );
     if (authError) {
       let message = 'Unauthorized';
       if (authError === 'NOT_ENROLLED') message = 'Student is not enrolled in this assessment\'s course';
@@ -329,25 +555,26 @@ export const saveAnswers = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'انتهى وقت المحاولة', code: 'EXAM_TIME_EXPIRED' });
     }
 
+    // Phase 1.10 adversarial fix: conditional updateMany prevents a racing saveAnswers from reverting GRADED -> IN_PROGRESS
     let updated;
     if (isExternal) {
-      updated = await db.externalExamAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          answers,
-          status: 'IN_PROGRESS',
-          updatedAt: now
-        }
+      const upd = await db.externalExamAttempt.updateMany({
+        where: { id: attempt.id, status: { in: ['STARTED', 'IN_PROGRESS'] } },
+        data: { answers, status: 'IN_PROGRESS', updatedAt: now }
       });
+      if (!upd || upd.count !== 1) {
+        return res.status(403).json({ message: 'Cannot save, attempt already finished or terminated' });
+      }
+      updated = { ...attempt, answers, status: 'IN_PROGRESS', updatedAt: now };
     } else {
-      updated = await db.assessmentAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          answers,
-          status: 'IN_PROGRESS',
-          updatedAt: now
-        }
+      const upd = await db.assessmentAttempt.updateMany({
+        where: { id: attempt.id, status: { in: ['STARTED', 'IN_PROGRESS'] } },
+        data: { answers, status: 'IN_PROGRESS', updatedAt: now }
       });
+      if (!upd || upd.count !== 1) {
+        return res.status(403).json({ message: 'Cannot save, attempt already finished or terminated' });
+      }
+      updated = { ...attempt, answers, status: 'IN_PROGRESS', updatedAt: now };
     }
 
     res.json(updated);
@@ -378,7 +605,14 @@ export const submitAssessment = async (req: AuthRequest, res: Response) => {
         await tx.$executeRaw`SELECT "id" FROM "AssessmentAttempt" WHERE "studentId" = ${studentId} AND "assessmentId" = ${assessmentId} FOR UPDATE`;
         attempt = await tx.assessmentAttempt.findUnique({
           where: { studentId_assessmentId: { studentId, assessmentId } },
-          include: { assessment: true }
+          include: {
+            assessment: {
+              include: {
+                course: { select: { institutionId: true } },
+                teacher: { select: { institutionId: true } }
+              }
+            }
+          }
         });
       }
 
@@ -387,10 +621,10 @@ export const submitAssessment = async (req: AuthRequest, res: Response) => {
       if (attempt.status === 'CHEATING' || attempt.cheatingDetected) {
         throw new Error('CHEATING_LOCKOUT');
       }
-      // Idempotently return the existing finalized attempt
-      // so the frontend can recover the result screen after auto-submit or re-submit.
+      // Idempotently return the existing finalized attempt (stripped of unsanitized assessment object!)
       if (['SUBMITTED', 'GRADED', 'TIME_EXPIRED'].includes(attempt.status)) {
-        return attempt;
+        const { assessment: _stripped, ...safeExisting } = attempt;
+        return safeExisting;
       }
 
       const now = new Date();
@@ -415,21 +649,33 @@ export const submitAssessment = async (req: AuthRequest, res: Response) => {
           return autoResult;
         }
       } else {
+        // Phase 1.10 (SEC-02): Enforce server-side institution & expiry boundaries on registered student submission.
+        // Reject submissions after attempt.expiresAt or assessment.closeAt — NEVER grade or overwrite late submissions.
+        const callerInstitutionId = getCallerInstitutionId(req);
+        const attemptInstId = attempt.assessment?.course?.institutionId || attempt.assessment?.teacher?.institutionId || null;
+        if (callerInstitutionId && attemptInstId && attemptInstId !== callerInstitutionId) {
+          throw new Error('CROSS_INSTITUTION_DENIED');
+        }
         if (attempt.assessment.closeAt && now > attempt.assessment.closeAt) {
-          if (now.getTime() - attempt.assessment.closeAt.getTime() > 120000) {
-            throw new Error('ASSESSMENT_CLOSED');
+          throw new Error('ASSESSMENT_CLOSED');
+        }
+        if (attempt.expiresAt && now >= attempt.expiresAt) {
+          // Phase 1.10 adversarial fix: return a sentinel so the TIME_EXPIRED update COMMITS
+          // instead of rolling back on throw, then respond with 403 ASSESSMENT_EXPIRED outside the transaction.
+          if (typeof tx.assessmentAttempt.updateMany === 'function') {
+            await tx.assessmentAttempt.updateMany({
+              where: { id: attempt.id, status: { in: ['STARTED', 'IN_PROGRESS'] } },
+              data: { status: 'TIME_EXPIRED', submittedAt: now }
+            });
           }
+          return { __assessmentExpired: true };
         }
       }
 
-      let status: AttemptStatus = 'SUBMITTED';
-      if (attempt.expiresAt && now >= attempt.expiresAt) {
-        status = 'TIME_EXPIRED';
-      }
-
+      const status: AttemptStatus = 'GRADED';
       const answersToSave = finalAnswers || attempt.answers;
 
-      // Grade if possible
+      // Grade strictly server-side from authoritative persisted assessment.questions (never client-supplied grade)
       let score = 0;
       let totalPoints = 0;
       const questions = attempt.assessment.questions as any[] || [];
@@ -452,50 +698,66 @@ export const submitAssessment = async (req: AuthRequest, res: Response) => {
       });
       
       const percentage = totalPoints > 0 ? (score / totalPoints) * 100 : 0;
-      
-      // If passingScore is defined, it might be GRADED immediately
-      if (status !== 'TIME_EXPIRED') {
-        status = 'GRADED';
-      }
 
+      // Phase 1.10 adversarial fix: NEVER leak unsanitized `attempt.assessment` (answer keys, examAccessCode, allowedIps)
+      const { assessment: _strippedAssessment, ...safeAttemptBase } = attempt;
       let updated;
       if (isExternal) {
-        updated = await tx.externalExamAttempt.update({
-          where: { id: attempt.id },
-          data: {
-            status,
-            submittedAt: now,
-            answers: answersToSave,
-            score,
-            percentage
+        if (typeof tx.externalExamAttempt.updateMany === 'function') {
+          const claimed = await tx.externalExamAttempt.updateMany({
+            where: { id: attempt.id, status: { in: ['STARTED', 'IN_PROGRESS'] } },
+            data: { status, submittedAt: now, answers: answersToSave, score, percentage }
+          });
+          if (!claimed || claimed.count !== 1) {
+            throw new Error('ATTEMPT_ALREADY_FINISHED');
           }
-        });
+          updated = { ...safeAttemptBase, status, submittedAt: now, answers: answersToSave, score, percentage };
+        } else {
+          updated = await tx.externalExamAttempt.update({
+            where: { id: attempt.id },
+            data: { status, submittedAt: now, answers: answersToSave, score, percentage }
+          });
+        }
       } else {
-        updated = await tx.assessmentAttempt.update({
-          where: { id: attempt.id },
-          data: {
-            status,
-            submittedAt: now,
-            answers: answersToSave,
-            score,
-            totalPoints,
-            percentage
+        // Atomic conditional updateMany prevents concurrent double-submission at expiry/finalization boundary
+        if (typeof tx.assessmentAttempt.updateMany === 'function') {
+          const claimed = await tx.assessmentAttempt.updateMany({
+            where: { id: attempt.id, status: { in: ['STARTED', 'IN_PROGRESS'] } },
+            data: { status, submittedAt: now, answers: answersToSave, score, totalPoints, percentage }
+          });
+          if (!claimed || claimed.count !== 1) {
+            throw new Error('ATTEMPT_ALREADY_FINISHED');
           }
-        });
+          updated = { ...safeAttemptBase, status, submittedAt: now, answers: answersToSave, score, totalPoints, percentage };
+        } else {
+          updated = await tx.assessmentAttempt.update({
+            where: { id: attempt.id },
+            data: { status, submittedAt: now, answers: answersToSave, score, totalPoints, percentage }
+          });
+        }
       }
       return updated;
     }, { maxWait: 10000, timeout: 20000 });
 
+    if ((result as any)?.__assessmentExpired) {
+      return res.status(403).json({ message: 'انتهى الوقت المحدد للمحاولة ولا يمكن قبول التسليم المتأخر', code: 'ASSESSMENT_EXPIRED' });
+    }
     res.json(result);
   } catch (error: any) {
     if (error.message === 'Attempt not found') {
       return res.status(404).json({ message: 'Attempt not found' });
+    }
+    if (error.message === 'CROSS_INSTITUTION_DENIED') {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution submission denied', code: 'CROSS_INSTITUTION_DENIED' });
     }
     if (error.message === 'CHEATING_LOCKOUT') {
       return res.status(403).json({ message: 'Cannot submit, cheating attempt has been locked' });
     }
     if (error.message === 'ATTEMPT_ALREADY_FINISHED') {
       return res.status(403).json({ message: 'تم التسليم مسبقاً ولا يمكن التعديل', code: 'ATTEMPT_ALREADY_FINISHED' });
+    }
+    if (error.message === 'ASSESSMENT_EXPIRED') {
+      return res.status(403).json({ message: 'انتهى الوقت المحدد للمحاولة ولا يمكن قبول التسليم المتأخر', code: 'ASSESSMENT_EXPIRED' });
     }
     if (error.message === 'ASSESSMENT_CLOSED') {
       return res.status(403).json({ message: 'انتهى موعد تسليم التقييم', code: 'ASSESSMENT_CLOSED' });
@@ -516,8 +778,19 @@ export const getAssessmentReview = async (req: AuthRequest, res: Response) => {
     let attempt: any = await db.assessmentAttempt.findUnique({
       where: { id: attemptId },
       include: {
-        student: { select: { id: true, name: true } },
-        assessment: { select: { id: true, title: true, type: true, totalPoints: true, teacherId: true, questions: true } }
+        student: { select: { id: true, name: true, institutionId: true } },
+        assessment: {
+          select: {
+            id: true,
+            title: true,
+            type: true,
+            totalPoints: true,
+            teacherId: true,
+            questions: true,
+            course: { select: { institutionId: true } },
+            teacher: { select: { institutionId: true } }
+          }
+        }
       }
     });
 
@@ -526,7 +799,18 @@ export const getAssessmentReview = async (req: AuthRequest, res: Response) => {
       const extAttempt = await db.externalExamAttempt.findUnique({
         where: { id: attemptId },
         include: {
-          assessment: { select: { id: true, title: true, type: true, totalPoints: true, teacherId: true, questions: true } }
+          assessment: {
+            select: {
+              id: true,
+              title: true,
+              type: true,
+              totalPoints: true,
+              teacherId: true,
+              questions: true,
+              course: { select: { institutionId: true } },
+              teacher: { select: { institutionId: true } }
+            }
+          }
         }
       });
       if (extAttempt) {
@@ -543,19 +827,30 @@ export const getAssessmentReview = async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ message: 'Attempt not found' });
     }
 
-    // Security Authorization
+    // Security Authorization (institution-scoped, canonical Primary Manager)
     let authorized = false;
     const isRequesterExternal = req.user?.isExternalStudent;
+    const callerInstitutionId = getCallerInstitutionId(req);
+    const assessmentInstId = resolveAssessmentInstitutionId(attempt.assessment);
+    const isPM = isCanonicalPrimaryManager(req);
 
-    if (role === 'ADMIN') {
+    if (!isRequesterExternal) {
+      if (!callerInstitutionId || !assessmentInstId || assessmentInstId !== callerInstitutionId) {
+        return res.status(403).json({ message: 'Forbidden: Cross-institution attempt review denied' });
+      }
+    }
+
+    if (isPM) {
       authorized = true;
     } else if (role === 'TEACHER') {
       if (attempt.assessment.teacherId === userId) authorized = true;
     } else if (isRequesterExternal) {
-      if (attempt.accessSessionId === req.user?.externalSessionId) authorized = true;
+      if (isExternalAttempt && Boolean(req.user?.externalSessionId) && attempt.accessSessionId === req.user?.externalSessionId) {
+        authorized = true;
+      }
     } else if (role === 'PARENT' && !isExternalAttempt) {
       const parentRel = await db.user.findFirst({
-        where: { id: userId, children: { some: { id: attempt.studentId } } }
+        where: { id: userId, institutionId: callerInstitutionId!, children: { some: { id: attempt.studentId, institutionId: callerInstitutionId! } } }
       });
       if (parentRel) authorized = true;
     } else if (role?.includes('STUDENT') && !isExternalAttempt) {
@@ -648,9 +943,15 @@ export const getAssessmentReview = async (req: AuthRequest, res: Response) => {
  */
 export const getAssessmentResults = async (req: AuthRequest, res: Response) => {
   try {
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
     const assessment = await db.assessment.findUnique({
       where: { id: req.params.id },
       include: {
+        course: { select: { institutionId: true } },
+        teacher: { select: { institutionId: true } },
         attempts: {
           include: { student: { select: { id: true, name: true, email: true, phone: true, isGuest: true } } },
           orderBy: { createdAt: 'desc' }
@@ -659,7 +960,11 @@ export const getAssessmentResults = async (req: AuthRequest, res: Response) => {
     });
 
     if (!assessment) return res.status(404).json({ message: 'Assessment not found' });
-    if (req.user!.role !== 'ADMIN' && assessment.teacherId !== req.user!.userId) {
+    const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+    if (!assessmentInstId || assessmentInstId !== callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution results access denied' });
+    }
+    if (!isCanonicalPrimaryManager(req) && assessment.teacherId !== req.user!.userId) {
       return res.status(403).json({ message: 'Unauthorized' });
     }
 
@@ -674,13 +979,44 @@ export const getAssessmentResults = async (req: AuthRequest, res: Response) => {
  */
 export const getStudentAssessments = async (req: AuthRequest, res: Response) => {
   try {
-    // Basic auth check: Admin or Teacher can view. (A production app would verify the teacher actually teaches this student)
-    if (req.user!.role !== 'ADMIN' && req.user!.role !== 'TEACHER') {
+    const callerInstitutionId = getCallerInstitutionId(req);
+    const isPM = isCanonicalPrimaryManager(req);
+    const callerRole = (req.user?.role || '').toUpperCase();
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    if (!isPM && callerRole !== 'TEACHER') {
       return res.status(403).json({ message: 'Unauthorized' });
     }
 
+    const targetStudent = await db.user.findFirst({
+      where: { id: req.params.studentId, institutionId: callerInstitutionId, deletedAt: null },
+      select: { id: true }
+    });
+    if (!targetStudent) {
+      return res.status(404).json({ message: 'Student not found in your institution' });
+    }
+
+    const assessmentScope: any = {
+      course: { institutionId: callerInstitutionId }
+    };
+
+    if (!isPM) {
+      const link = await db.studentTeacher.findFirst({
+        where: { studentId: req.params.studentId, teacherId: req.user!.userId, status: 'ACTIVE' },
+        select: { id: true }
+      });
+      if (!link) {
+        return res.status(403).json({ message: 'Forbidden: Student is not assigned to this teacher' });
+      }
+      assessmentScope.teacherId = req.user!.userId;
+    }
+
     const attempts = await db.assessmentAttempt.findMany({
-      where: { studentId: req.params.studentId },
+      where: {
+        studentId: req.params.studentId,
+        assessment: assessmentScope
+      },
       include: { assessment: { select: { title: true, type: true, totalPoints: true, passingScore: true } } },
       orderBy: { createdAt: 'desc' }
     });
@@ -697,10 +1033,18 @@ export const getStudentAssessments = async (req: AuthRequest, res: Response) => 
 export const getParentChildAssessments = async (req: AuthRequest, res: Response) => {
   try {
     if (req.user!.role !== 'PARENT') return res.status(403).json({ message: 'Forbidden' });
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
 
-    // Validate ownership
+    // Validate ownership within the same institution
     const parentUser = await db.user.findFirst({
-      where: { id: req.user!.userId, children: { some: { id: req.params.studentId } } }
+      where: {
+        id: req.user!.userId,
+        institutionId: callerInstitutionId,
+        children: { some: { id: req.params.studentId, institutionId: callerInstitutionId, deletedAt: null } }
+      }
     });
 
     if (!parentUser) {
@@ -708,7 +1052,12 @@ export const getParentChildAssessments = async (req: AuthRequest, res: Response)
     }
 
     const attempts = await db.assessmentAttempt.findMany({
-      where: { studentId: req.params.studentId },
+      where: {
+        studentId: req.params.studentId,
+        assessment: {
+          course: { institutionId: callerInstitutionId }
+        }
+      },
       include: { assessment: { select: { title: true, type: true, totalPoints: true } } },
       orderBy: { createdAt: 'desc' }
     });
@@ -725,11 +1074,42 @@ export const getParentChildAssessments = async (req: AuthRequest, res: Response)
  */
 export const createAssessment = async (req: AuthRequest, res: Response) => {
   try {
-    if (req.user!.role !== 'ADMIN' && req.user!.role !== 'TEACHER') {
+    const callerInstitutionId = getCallerInstitutionId(req);
+    const isPM = isCanonicalPrimaryManager(req);
+    const callerRole = (req.user?.role || '').toUpperCase();
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    if (!isPM && callerRole !== 'TEACHER') {
       return res.status(403).json({ message: 'Unauthorized' });
     }
 
     const { type, title, courseId, lessonId, durationMinutes, openAt, closeAt, passingScore, questions, showResult, randomization, requiresCamera, allowExternalStudents } = req.body;
+
+    if (!courseId || typeof courseId !== 'string') {
+      return res.status(400).json({ message: 'courseId is required' });
+    }
+    const course = await db.course.findUnique({
+      where: { id: courseId },
+      select: { id: true, institutionId: true, teacherId: true }
+    });
+    if (!course || course.institutionId !== callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution course access denied' });
+    }
+    if (!isPM && course.teacherId !== req.user!.userId) {
+      return res.status(403).json({ message: 'Forbidden: You do not own this course' });
+    }
+
+    // Phase 1.10 (SEC-02): Validate optional lessonId belongs to this exact course & institution
+    if (lessonId !== undefined && lessonId !== null && String(lessonId).trim() !== '') {
+      const lesson = await db.lesson.findUnique({
+        where: { id: String(lessonId) },
+        select: { id: true, courseId: true, course: { select: { institutionId: true } } }
+      });
+      if (!lesson || lesson.courseId !== courseId || lesson.course?.institutionId !== callerInstitutionId) {
+        return res.status(403).json({ message: 'Forbidden: Lesson does not belong to the specified course and institution' });
+      }
+    }
 
     const examAccessCode = allowExternalStudents ? generateExamAccessCode() : null;
 
@@ -739,7 +1119,7 @@ export const createAssessment = async (req: AuthRequest, res: Response) => {
         type,
         courseId,
         lessonId,
-        teacherId: req.user!.userId,
+        teacherId: isPM ? (course.teacherId || req.user!.userId) : req.user!.userId,
         durationMinutes: durationMinutes || null,
         openAt: openAt ? new Date(openAt) : null,
         closeAt: closeAt ? new Date(closeAt) : null,
@@ -770,11 +1150,25 @@ export const createAssessment = async (req: AuthRequest, res: Response) => {
  */
 export const updateAssessment = async (req: AuthRequest, res: Response) => {
   try {
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
     const { id } = req.params;
-    const assessment = await db.assessment.findUnique({ where: { id } });
+    const assessment = await db.assessment.findUnique({
+      where: { id },
+      include: {
+        course: { select: { institutionId: true } },
+        teacher: { select: { institutionId: true } }
+      }
+    });
 
     if (!assessment) return res.status(404).json({ message: 'Not found' });
-    if (req.user!.role !== 'ADMIN' && assessment.teacherId !== req.user!.userId) {
+    const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+    if (!assessmentInstId || assessmentInstId !== callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution assessment update denied' });
+    }
+    if (!isCanonicalPrimaryManager(req) && assessment.teacherId !== req.user!.userId) {
       return res.status(403).json({ message: 'Unauthorized' });
     }
 
@@ -823,11 +1217,25 @@ export const updateAssessment = async (req: AuthRequest, res: Response) => {
  */
 export const deleteAssessment = async (req: AuthRequest, res: Response) => {
   try {
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
     const { id } = req.params;
-    const assessment = await db.assessment.findUnique({ where: { id } });
+    const assessment = await db.assessment.findUnique({
+      where: { id },
+      include: {
+        course: { select: { institutionId: true } },
+        teacher: { select: { institutionId: true } }
+      }
+    });
 
     if (!assessment) return res.status(404).json({ message: 'Not found' });
-    if (req.user!.role !== 'ADMIN' && assessment.teacherId !== req.user!.userId) {
+    const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+    if (!assessmentInstId || assessmentInstId !== callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution assessment deletion denied' });
+    }
+    if (!isCanonicalPrimaryManager(req) && assessment.teacherId !== req.user!.userId) {
       return res.status(403).json({ message: 'Unauthorized' });
     }
 
@@ -958,12 +1366,24 @@ export const reportAssessmentViolation = async (req: AuthRequest, res: Response)
  */
 export const getExternalResults = async (req: AuthRequest, res: Response) => {
   try {
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
     const assessment = await db.assessment.findUnique({
-      where: { id: req.params.id }
+      where: { id: req.params.id },
+      include: {
+        course: { select: { institutionId: true } },
+        teacher: { select: { institutionId: true } }
+      }
     });
 
     if (!assessment) return res.status(404).json({ message: 'Assessment not found' });
-    if (req.user!.role !== 'ADMIN' && assessment.teacherId !== req.user!.userId) {
+    const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+    if (!assessmentInstId || assessmentInstId !== callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution external results denied' });
+    }
+    if (!isCanonicalPrimaryManager(req) && assessment.teacherId !== req.user!.userId) {
       return res.status(403).json({ message: 'Unauthorized' });
     }
 
@@ -983,11 +1403,17 @@ export const getExternalResults = async (req: AuthRequest, res: Response) => {
  */
 export const getAllExternalAttempts = async (req: AuthRequest, res: Response) => {
   try {
-    if (req.user!.role !== 'ADMIN') {
-      return res.status(403).json({ message: 'Unauthorized' });
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!isCanonicalPrimaryManager(req) || !callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Canonical Primary Manager with institution context required' });
     }
 
     const attempts = await db.externalExamAttempt.findMany({
+      where: {
+        assessment: {
+          course: { institutionId: callerInstitutionId }
+        }
+      },
       include: {
         assessment: {
           select: { title: true, courseId: true, teacher: { select: { name: true } } }
@@ -1003,7 +1429,8 @@ export const getAllExternalAttempts = async (req: AuthRequest, res: Response) =>
 };
 
 /**
- * Helper to associate temporary question assets with the parent assessment
+ * Helper to associate temporary question assets with the parent assessment.
+ * Phase 1.8 (SEC-05): NEVER re-link an asset already owned by another assessment (prevents cross-tenant hijacking).
  */
 export async function linkQuestionAssetsToAssessment(assessmentId: string, questions: any[]) {
   if (!Array.isArray(questions)) return;
@@ -1021,6 +1448,9 @@ export async function linkQuestionAssetsToAssessment(assessmentId: string, quest
   if (assetIds.length > 0 || storageKeys.length > 0) {
     await (db as any).temporaryAsset.updateMany({
       where: {
+        deletedAt: null,
+        // Only link unlinked drafts (assessmentId: null) or assets already bound to THIS assessment
+        assessmentId: null,
         OR: [
           ...(assetIds.length > 0 ? [{ id: { in: assetIds } }] : []),
           ...(storageKeys.length > 0 ? [{ storageKey: { in: storageKeys } }] : [])
@@ -1048,11 +1478,27 @@ export const uploadQuestionAsset = async (req: AuthRequest, res: Response) => {
     let validatedAssessmentId: string | null = null;
 
     if (assessmentId && assessmentId !== 'draft' && assessmentId !== 'temp' && !assessmentId.startsWith('draft-')) {
-      const assessment = await db.assessment.findUnique({ where: { id: assessmentId } });
+      const callerInstId = (req as any).tenantContext?.institutionId || req.user?.institutionId;
+      if (!callerInstId) {
+        return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+      }
+      const assessment = await db.assessment.findUnique({
+        where: { id: assessmentId },
+        include: {
+          course: { select: { institutionId: true } },
+          teacher: { select: { institutionId: true } }
+        }
+      });
       if (!assessment) {
         return res.status(404).json({ message: 'Assessment not found' });
       }
-      if (userRole !== 'ADMIN' && assessment.teacherId !== req.user!.userId) {
+      // Phase 1.10 (SEC-05): Fail closed if assessment institution metadata is missing or mismatched
+      const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+      if (!assessmentInstId || assessmentInstId !== callerInstId) {
+        return res.status(403).json({ message: 'Forbidden: Cross-institution assessment asset upload denied' });
+      }
+      const isPrimaryManager = userRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+      if (!isPrimaryManager && assessment.teacherId !== req.user!.userId) {
         return res.status(403).json({ message: 'Forbidden: Unauthorized assessment access' });
       }
       validatedAssessmentId = assessment.id;
@@ -1083,13 +1529,14 @@ export const uploadQuestionAsset = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'No image file or data provided' });
     }
 
-    // Comprehensive server-side validation: magic bytes, MIME, size, disguised executable checks
+    // SEC-05: Dual server-side validation — magic-byte signature + disguised-executable inspection
     const validation = validateImageSignature(fileBuffer, mimeType, originalName);
-    if (!validation.valid) {
-      return res.status(400).json({ message: `Upload rejected: ${validation.error}` });
+    const effectiveMime = validation.detectedMime || mimeType;
+    if (!validation.valid || !validateMagicBytes(fileBuffer, effectiveMime)) {
+      return res.status(400).json({ message: `Upload rejected: ${validation.error || 'Invalid magic bytes'}` });
     }
 
-    const uploadResult = await uploadBuffer(fileBuffer, originalName, validation.detectedMime || mimeType, 'assessment-assets');
+    const uploadResult = await uploadBuffer(fileBuffer, originalName, effectiveMime, 'assessment-assets');
 
     // Create TemporaryAsset record in database
     const asset = await (db as any).temporaryAsset.create({
@@ -1124,9 +1571,14 @@ export const uploadQuestionAsset = async (req: AuthRequest, res: Response) => {
  */
 export const deleteQuestionAsset = async (req: AuthRequest, res: Response) => {
   try {
+    const callerInstitutionId = getCallerInstitutionId(req);
+    const isPM = isCanonicalPrimaryManager(req);
     const userRole = (req.user?.role || '').toUpperCase();
-    if (userRole !== 'ADMIN' && userRole !== 'TEACHER') {
-      return res.status(403).json({ message: 'Forbidden: Only teachers and admins can delete question assets' });
+    if (!callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    if (!isPM && userRole !== 'TEACHER') {
+      return res.status(403).json({ message: 'Forbidden: Only teachers and primary managers can delete question assets' });
     }
 
     const { assetId } = req.params;
@@ -1138,11 +1590,27 @@ export const deleteQuestionAsset = async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ message: 'Asset not found' });
     }
 
-    if (asset.assessmentId) {
-      const assessment = await db.assessment.findUnique({ where: { id: asset.assessmentId } });
-      if (assessment && userRole !== 'ADMIN' && assessment.teacherId !== req.user!.userId) {
-        return res.status(403).json({ message: 'Forbidden: Unauthorized assessment asset deletion' });
+    // Phase 1.8 (SEC-05): Fail closed on unlinked drafts (no institutionId/uploaderId on TemporaryAsset until Phase 2)
+    // and enforce authoritative institution + ownership on linked assets.
+    if (!asset.assessmentId) {
+      return res.status(403).json({
+        message: 'Forbidden: Unlinked draft assets cannot be deleted directly without authoritative ownership metadata'
+      });
+    }
+
+    const assessment = await db.assessment.findUnique({
+      where: { id: asset.assessmentId },
+      include: {
+        course: { select: { institutionId: true } },
+        teacher: { select: { institutionId: true } }
       }
+    });
+    const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+    if (!assessment || !assessmentInstId || assessmentInstId !== callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution assessment asset deletion denied' });
+    }
+    if (!isPM && assessment.teacherId !== req.user!.userId) {
+      return res.status(403).json({ message: 'Forbidden: Unauthorized assessment asset deletion' });
     }
 
     // Idempotent deletion from storage
@@ -1167,13 +1635,38 @@ export const deleteQuestionAsset = async (req: AuthRequest, res: Response) => {
 export const getAssessmentAssets = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const assessment = await db.assessment.findUnique({ where: { id } });
+    const assessment = await db.assessment.findUnique({
+      where: { id },
+      include: {
+        course: { select: { institutionId: true } },
+        teacher: { select: { institutionId: true } }
+      }
+    });
     if (!assessment) return res.status(404).json({ message: 'Assessment not found' });
 
+    const isExternalOrGuest = !!(req.user?.isGuest || req.user?.isExternalStudent || req.user?.role === 'EXTERNAL_STUDENT');
+    const callerInstitutionId = getCallerInstitutionId(req);
+    const isPM = isCanonicalPrimaryManager(req);
     const userRole = (req.user?.role || '').toUpperCase();
-    if (userRole !== 'ADMIN' && assessment.teacherId !== req.user?.userId) {
-      // Check if student enrolled or authorized
-      const authError = await validateEnrollment(req.user?.userId || '', userRole, assessment.courseId, false, assessment.id);
+
+    if (!isExternalOrGuest) {
+      const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+      if (!callerInstitutionId || !assessmentInstId || assessmentInstId !== callerInstitutionId) {
+        return res.status(403).json({ message: 'Forbidden: Cross-institution asset enumeration denied' });
+      }
+    }
+
+    if (!isPM && !(userRole === 'TEACHER' && assessment.teacherId === req.user?.userId)) {
+      const authError = await validateEnrollment(
+        req.user?.userId || '',
+        userRole,
+        assessment.courseId,
+        isExternalOrGuest,
+        assessment.id,
+        callerInstitutionId,
+        isPM,
+        req.user?.assessmentId || req.user?.guestAssessmentId || null
+      );
       if (authError) return res.status(403).json({ message: 'Unauthorized access' });
     }
 
@@ -1201,12 +1694,27 @@ export const getAssessmentAssets = async (req: AuthRequest, res: Response) => {
  */
 export const cleanupAssessmentAssets = async (req: AuthRequest, res: Response) => {
   try {
-    const userRole = (req.user?.role || '').toUpperCase();
-    if (userRole !== 'ADMIN' && userRole !== 'TEACHER') {
-      return res.status(403).json({ message: 'Unauthorized' });
+    const callerInstitutionId = getCallerInstitutionId(req);
+    if (!isCanonicalPrimaryManager(req) || !callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Canonical Primary Manager with institution context required' });
     }
 
     const assessmentId = req.query.assessmentId as string | undefined;
+    if (!assessmentId) {
+      return res.status(400).json({ message: 'assessmentId query parameter is required for tenant-scoped cleanup' });
+    }
+    const assessment = await db.assessment.findUnique({
+      where: { id: assessmentId },
+      include: {
+        course: { select: { institutionId: true } },
+        teacher: { select: { institutionId: true } }
+      }
+    });
+    const assessmentInstId = resolveAssessmentInstitutionId(assessment);
+    if (!assessment || !assessmentInstId || assessmentInstId !== callerInstitutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution asset cleanup denied' });
+    }
+
     const result = await runTemporaryAssetCleanup(assessmentId);
 
     res.json(result);

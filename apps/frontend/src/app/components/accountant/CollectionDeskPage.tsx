@@ -33,8 +33,8 @@ export default function CollectionDeskPage() {
   const [receivingMethod, setReceivingMethod] = useState<'CASH' | 'BANK_TRANSFER' | 'WALLET'>('CASH');
   const [notes, setNotes] = useState<string>('');
 
-  // Default grade price assumption (350 EGP standard or from pricing)
-  const [unitPrice, setUnitPrice] = useState<number>(350);
+  // Official grade price (must be resolved from configured pricing, never a hardcoded default)
+  const [unitPrice, setUnitPrice] = useState<number>(0);
 
   // Issued receipt presentation modal
   const [issuedReceipt, setIssuedReceipt] = useState<any | null>(null);
@@ -94,6 +94,10 @@ export default function CollectionDeskPage() {
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudent) return;
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0 || !Number.isFinite(totalAmount) || totalAmount <= 0) {
+      setError(t('يرجى إدخال سعر الشهر المعتمد (أكبر من صفر) قبل تأكيد السداد'));
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
@@ -165,11 +169,11 @@ export default function CollectionDeskPage() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Diagnostic Banner if 0 students */}
           {students.length === 0 && (
-            <div className="lg:col-span-3 p-4 rounded-xl border ${
+            <div className={`lg:col-span-3 p-4 rounded-xl border ${
               branchTeachers.length > 0
                 ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
                 : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
-            } text-xs space-y-1">
+            } text-xs space-y-1`}>
               <div className="font-bold flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>
@@ -247,6 +251,7 @@ export default function CollectionDeskPage() {
                   <input
                     type="number"
                     min="1"
+                    required
                     value={unitPrice}
                     onChange={(e) => setUnitPrice(Number(e.target.value))}
                     className="w-full px-3 py-2.5 border border-gray-300 rounded-xl text-sm font-bold text-emerald-700 focus:ring-2 focus:ring-[#9e1b1b]"
@@ -325,8 +330,8 @@ export default function CollectionDeskPage() {
 
                 <button
                   type="submit"
-                  disabled={submitting || !selectedStudent}
-                  className="px-6 py-3 bg-[#9e1b1b] hover:bg-[#801515] text-white text-sm font-bold rounded-xl transition shadow-sm flex items-center gap-2"
+                  disabled={submitting || !selectedStudent || !Number.isFinite(unitPrice) || unitPrice <= 0}
+                  className="px-6 py-3 bg-[#9e1b1b] hover:bg-[#801515] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl transition shadow-sm flex items-center gap-2"
                 >
                   <Receipt className="w-4 h-4" />
                   {submitting ? t('جاري التحصيل...') : t('تأكيد السداد وإصدار الإيصال')}

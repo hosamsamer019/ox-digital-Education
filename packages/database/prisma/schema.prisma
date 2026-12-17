@@ -160,6 +160,10 @@ model User {
   teacherAssessments Assessment[]        @relation("TeacherAssessments")
   assessmentAttempts AssessmentAttempt[]
 
+  // BRD FR-08 & FR-09 Offline Center Homework & Exam Grades (Non-Financial)
+  centerHomeworkRecords   CenterHomeworkRecord[]   @relation("StudentCenterHomework")
+  offlineCenterExamGrades OfflineCenterExamGrade[] @relation("StudentOfflineExamGrades")
+
   // Financial Accounting Back-Relations (Phase 4 Workstream A)
   assignedCashboxes                Cashbox[]                   @relation("AssignedCashier")
   actorCashboxTransactions         CashboxTransaction[]        @relation("ActorCashboxTransactions")
@@ -262,6 +266,7 @@ model Course {
   deletedAt      DateTime?
   title          String
   description    String?
+  order          Int                @default(0)
   createdAt      DateTime           @default(now())
   teacherId      String
   updatedAt      DateTime           @updatedAt
@@ -285,6 +290,7 @@ model Course {
 
   @@index([teacherId])
   @@index([institutionId])
+  @@index([institutionId, order])
   @@index([branchId])
 }
 
@@ -302,29 +308,37 @@ model CourseEnrollment {
 }
 
 model Lesson {
-  id              String          @id @default(uuid())
-  title           String
-  videoUrl        String?
-  mediaGeneration Int             @default(0)
-  activeMediaId   String?         @unique
-  createdAt       DateTime        @default(now())
-  publishedAt     DateTime?
-  courseId        String
-  updatedAt       DateTime        @updatedAt
-  deletedAt       DateTime?
-  pdfUrl          String?
-  Homework        Homework[]
-  course          Course          @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  quizzes         LessonQuiz[]
-  progress        VideoProgress[]
+  id                       String          @id @default(uuid())
+  title                    String
+  order                    Int             @default(0)
+  videoUrl                 String?
+  homeworkVideoUrl         String?
+  mediaGeneration          Int             @default(0)
+  activeMediaId            String?         @unique
+  createdAt                DateTime        @default(now())
+  publishedAt              DateTime?
+  isPublished              Boolean         @default(true)
+  scheduledPublishAt       DateTime?
+  prerequisiteAssessmentId String?
+  prerequisitePassingScore Decimal?        @db.Decimal(5, 2)
+  courseId                 String
+  updatedAt                DateTime        @updatedAt
+  deletedAt                DateTime?
+  pdfUrl                   String?
+  Homework                 Homework[]
+  course                   Course          @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  quizzes                  LessonQuiz[]
+  progress                 VideoProgress[]
 
-  assessments       Assessment[]
-  deliveryEvidences LessonDeliveryEvidence[]
+  assessments           Assessment[]
+  deliveryEvidences     LessonDeliveryEvidence[]
+  centerHomeworkRecords CenterHomeworkRecord[]
 
   activeMedia    ProcessedMedia?  @relation("ActiveLessonMedia", fields: [activeMediaId], references: [id], onDelete: SetNull)
   processedMedia ProcessedMedia[] @relation("LessonProcessedMedia")
 
   @@index([courseId])
+  @@index([courseId, order])
   @@index([courseId, deletedAt])
 }
 
@@ -1891,6 +1905,66 @@ model StudentAuditLog {
   @@index([studentId])
   @@index([eventType])
   @@index([createdAt])
+}
+
+enum CenterHomeworkStatus {
+  COMPLETED
+  INCOMPLETE
+  MISSING
+}
+
+model CenterHomeworkRecord {
+  id           String               @id @default(uuid())
+  institutionId String
+  studentId    String
+  lessonId     String
+  status       CenterHomeworkStatus
+  notes        String?
+  recordedById String
+  recordedAt   DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  student User   @relation("StudentCenterHomework", fields: [studentId], references: [id], onDelete: Cascade)
+  lesson  Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, lessonId])
+  @@index([institutionId, lessonId])
+  @@index([institutionId, studentId])
+}
+
+model OfflineCenterExam {
+  id            String                   @id @default(uuid())
+  institutionId String
+  teacherId     String
+  name          String
+  examDate      DateTime
+  maxScore      Decimal                  @db.Decimal(6, 2)
+  createdById   String
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+  grades        OfflineCenterExamGrade[]
+
+  @@index([institutionId, teacherId])
+  @@index([institutionId, examDate])
+}
+
+model OfflineCenterExamGrade {
+  id            String            @id @default(uuid())
+  institutionId String
+  examId        String
+  studentId     String
+  obtainedScore Decimal           @db.Decimal(6, 2)
+  notes         String?
+  recordedById  String
+  recordedAt    DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  exam    OfflineCenterExam @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student User              @relation("StudentOfflineExamGrades", fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, studentId])
+  @@index([institutionId, studentId])
+  @@index([institutionId, examId])
 }
 
 

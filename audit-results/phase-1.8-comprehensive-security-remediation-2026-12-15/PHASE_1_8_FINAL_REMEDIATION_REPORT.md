@@ -1,0 +1,39 @@
+# OX-DIGITAL Education — Phase 1.8 Final Comprehensive Security Remediation Report
+
+**Date:** 2026-12-15 (Asia/Cairo, UTC+2)  
+**Authorized Workspace:** `D:\OX-DIGITAL\Mathe\OX-DIGITAL-GITHUB`  
+**Repository / Branch / Baseline HEAD:** `https://github.com/hosamsamer019/ox-digital-Education.git` / `main` / `596513b64e7ee6c135cb331f0e43a3af77283865`  
+**Scope:** Local source-code, test, and verified local development configuration remediation of all confirmed Phase 1.7 critical & high findings, followed by an independent adversarial review and closure of the newly caught external/guest query-string scope bypass.
+
+---
+
+## 1. Three Distinct Final Acceptance Decisions (Section 18)
+
+1. **A. Security Remediation:** **`ACCEPTED WITH LIMITATIONS`**
+   - **Basis:** All confirmed Phase 1.7 source-level blockers (`SEC-02` `/api/assessments` mirror + adversarial external/guest query-string bypass, `SEC-04` `/STREAM` & `/HLS` case-sensitivity, `SEC-05` `/uploads/./assessment-assets/` static bypass + R2/Supabase public URL exposure + cross-tenant `TemporaryAsset` re-link/delete/list, `SEC-07` global `AIPerformanceMonitor` leak + `getParentChildren` + `getQuestions`, `SEC-10` missing `initRedis()` across 4 services + fail-closed `503` revocation + Socket.IO parity, and local `stop_server.bat` / `ai-service` env / `docker-compose.yml` safety) are remediated, verified by **85/85 passing Vitest tests across 16 suites (`exit 0`)** and **6/6 TypeScript `tsc --noEmit` checks (`exit 0`)**, and vetted by an independent adversarial review.
+   - **Transparent Limitations (Why not unconditional `ACCEPTED`):**
+     - **SEC-03** remains **`PARTIALLY VERIFIED`** because DB-level `@unique` on `Payment.providerOrderId`, `WebhookEvent` deduplication table, `Float`-to-`Decimal(12,2)` migration, and authoritative external Paymob/Fawry vendor specification verification require Phase 2 schema/external authorization.
+     - **SEC-05** retains a Phase 2 schema limitation on unlinked draft `TemporaryAsset` rows (`assessmentId: null`) because `TemporaryAsset` lacks `institutionId`/`uploaderId` columns; unlinked drafts fail closed (`404` retrieval, `403` deletion), while UUID-based draft attachment during the brief pre-save window awaits Phase 2 schema ownership columns. Existing objects previously uploaded to public cloud buckets remain public until bucket privacy migration is separately authorized.
+2. **B. Local Development Readiness:** **`READY FOR FURTHER LOCAL DEVELOPMENT`**
+   - All 5 services, Vite, `start server.bat`, hardened `stop_server.bat`, `envLoader.ts`, and `docker-compose.yml` are strictly loopback-bound (`127.0.0.1`) and isolated from production configuration and unrelated containers (`ox-digital-nginx` on port `8080`).
+3. **C. Payment Activation Readiness:** **`LOCAL MOCK TESTING ONLY`** / **`NOT READY FOR REAL PAYMENT ACTIVATION`**
+   - Safe for local mocked testing only. Real payment activation remains strictly prohibited until Phase 2 DB uniqueness (`@unique` + `WebhookEvent`), `Decimal(12,2)` migration, authoritative Paymob/Fawry spec verification, and production ops authorization are completed.
+
+---
+
+## 2. Final `SEC-01` through `SEC-10` Independent Classification
+
+| ID | Area | Phase 1.7 Status | **Phase 1.8 Final Classification** | Key Remediated Files & Evidence |
+|---|---|---|---|---|
+| **SEC-01** | Analytics & User Data Isolation | INDEPENDENTLY VERIFIED | **INDEPENDENTLY VERIFIED** | Verified intact (`analytics.routes.ts`, `analytics.controller.ts`); 15/15 analytics tests pass. |
+| **SEC-02** | Exam, Homework & `/api/assessments` Isolation | PARTIALLY VERIFIED | **INDEPENDENTLY VERIFIED** | Mounted `tenantContextMiddleware` on `assessment.routes.ts`; enforced `institutionId`, canonical `isPrimaryManager`, ownership, answer-key sanitization across all handlers in `assessment.controller.ts`; closed adversarial Finding #1 (query-string guest/external scope bypass in `course-service/src/middlewares/auth.middleware.ts:131-165` & `assessment.controller.ts:56-62`). |
+| **SEC-03** | Payment Webhooks, Concurrency & Precision | PARTIALLY VERIFIED | **PARTIALLY VERIFIED** | Unified Stripe canonical IDs (`resolveStripeCanonicalIds`: `pi_*` / `cs_*`) + shared `stripe-pay:<id>` advisory lock across `analytics-service/stripe.webhook.ts` and `course-service/payment.controller.ts` & `stripe.provider.ts`; enforced exact minor units (`parseExactMinorUnits`), overpayment rejection, missing-currency fail-closed, null `course.institutionId` fail-closed, failure-branch lock, Paymob state flags (`pending`/`is_voided`/`is_refunded`/`error_occured`/`integration_id`/`x-paymob-hmac`), Fawry casing. Remains `PARTIALLY VERIFIED` pending Phase 2 `@unique`, `Decimal`, and external Paymob/Fawry specs. |
+| **SEC-04** | Video & API Token Separation | PARTIALLY VERIFIED | **INDEPENDENTLY VERIFIED** | Case-insensitive `classifyStreamingPath` (`/i`) + double-encoding rejection (`course-service/src/middlewares/auth.middleware.ts:34-48`) + controller-level `purpose === 'video-stream'` enforcement in `streamLessonVideo` & `streamLessonHls` (`course.controller.ts:1820-1825, 2005-2010`). |
+| **SEC-05** | Private Assessment Assets & Storage | NOT VERIFIED | **PARTIALLY VERIFIED** | Closed `/uploads/./assessment-assets/` & `%2e`/`%252e`/symlink bypass via `staticUploads.middleware.ts` + `fs.realpathSync` in `privateAsset.controller.ts`; eliminated public R2/Supabase URLs in `storage.adapter.ts:254-298` with authenticated proxy (`fetchPrivateCloudAssetBuffer`); hardened `deleteQuestionAsset`, `getAssessmentAssets`, `cleanupAssessmentAssets`, and `linkQuestionAssetsToAssessment` (`assessmentId: null` guard). Kept `PARTIALLY VERIFIED` transparently because `TemporaryAsset` lacks `institutionId`/`uploaderId` until Phase 2 and existing cloud bucket privacy is out of scope. |
+| **SEC-06** | Safe User Profile Serialization | INDEPENDENTLY VERIFIED | **INDEPENDENTLY VERIFIED** | Verified intact across all `user-service` & `auth-service` serializers (`0` password-hash leaks). |
+| **SEC-07** | AI Metrics, QuestionBank & Parent Isolation | PARTIALLY VERIFIED | **INDEPENDENTLY VERIFIED** | Partitioned `AIPerformanceMonitor` by `institutionId` via `AsyncLocalStorage` (`monitor.service.ts`, `ai-service/src/index.ts`); enforced `institutionId` fail-closed in `getParentChildren` (`user.controller.ts:1030-1068`); tightened `getQuestions` fallback (`question.controller.ts:89-93`). |
+| **SEC-08** | Account State & Authentication | INDEPENDENTLY VERIFIED | **INDEPENDENTLY VERIFIED** | Authoritative DB state (`deletedAt: null`), `mustChangePassword`, and `isPrimaryManager` enforced across all 5 HTTP services and extracted `socketAuth.ts`. |
+| **SEC-09** | Invitations & Privilege Safety | INDEPENDENTLY VERIFIED | **INDEPENDENTLY VERIFIED** | Verified intact (`auth.controller.ts:676-867`); 6/6 auth security tests pass. |
+| **SEC-10** | Redis Initialization & Session Revocation | REGRESSION DETECTED | **INDEPENDENTLY VERIFIED** | Hardened `packages/shared/src/redis.ts` (`SessionStoreUnavailableError`, `isRedisRequired`, `getUsableClient`, `initRedisForService`, fail-closed on missing `iat`); all 5 services (`auth`, `user`, `ai`, `course`, `analytics`) await `initRedisForService` before `listen`; all 5 `verifyToken` middlewares map unavailable Redis to `503 SESSION_STORE_UNAVAILABLE`; `socketAuth.ts` fails closed on Redis outage. *(Minor non-blocking note: `logout` in `auth.controller.ts:227` swallows `SessionStoreUnavailableError`; documented for follow-up.)* |
+
+**Final Totals:** `8 INDEPENDENTLY VERIFIED` (`SEC-01`, `SEC-02`, `SEC-04`, `SEC-06`, `SEC-07`, `SEC-08`, `SEC-09`, `SEC-10`), `2 PARTIALLY VERIFIED` (`SEC-03`, `SEC-05` — strictly due to deferred Phase 2 schema/external-storage/provider-spec items), `0 NOT VERIFIED`, `0 REGRESSION DETECTED`.

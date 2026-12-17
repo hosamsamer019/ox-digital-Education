@@ -1,0 +1,129 @@
+{
+  "timestamp": "2026-12-16T16:48:19.097Z",
+  "passed": 9,
+  "failed": 0,
+  "total": 9,
+  "consoleErrors": [],
+  "screenshots": [
+    {
+      "name": "teacher_brd_content_preview",
+      "width": 1280,
+      "height": 800,
+      "file": "teacher_brd_content_preview_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "teacher_brd_content",
+      "width": 1280,
+      "height": 800,
+      "file": "teacher_brd_content_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "teacher_brd_content",
+      "width": 768,
+      "height": 1024,
+      "file": "teacher_brd_content_768x1024.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "teacher_brd_content",
+      "width": 390,
+      "height": 844,
+      "file": "teacher_brd_content_390x844.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "teacher_center_tracking",
+      "width": 1280,
+      "height": 800,
+      "file": "teacher_center_tracking_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "student_unified_lecture",
+      "width": 1280,
+      "height": 800,
+      "file": "student_unified_lecture_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "parent_offline_records",
+      "width": 1280,
+      "height": 800,
+      "file": "parent_offline_records_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "parent_offline_records",
+      "width": 390,
+      "height": 844,
+      "file": "parent_offline_records_390x844.png",
+      "dir": "rtl",
+      "overflow": 0
+    }
+  ],
+  "results": [
+    {
+      "id": "LIVE-SEC-CRIT01",
+      "name": "CRIT-01: GET /api/courses leaks ZERO protected URLs for hidden/scheduled/locked lessons & denies PARENT/ACCOUNTANT/non-PM ADMIN",
+      "status": "PASS",
+      "detail": "Zero leaked URLs; PARENT/ACCOUNTANT/non-PM ADMIN all 403"
+    },
+    {
+      "id": "LIVE-SEC-CRIT02",
+      "name": "CRIT-02: GET /api/courses/lessons leaks ZERO protected URLs & denies unauthorized roles",
+      "status": "PASS",
+      "detail": "Zero leaked URLs; Accountant 403"
+    },
+    {
+      "id": "LIVE-SEC-CRIT03",
+      "name": "CRIT-03: video-ticket rejects hidden, scheduled, and prerequisite-locked lessons with 403",
+      "status": "PASS",
+      "detail": "HIDDEN/SCHEDULED/GATED all 403 on video-ticket"
+    },
+    {
+      "id": "LIVE-SEC-HIGH01-02-05",
+      "name": "HIGH-01/02/05: getCourseDetails role deny, javascript: URL rejected, cross-institution student denied",
+      "status": "PASS",
+      "detail": "Parent 403, javascript: 400, cross-tenant analytics denied"
+    },
+    {
+      "id": "BROWSER-J1-TEACHER-CONTENT",
+      "name": "Teacher /teacher/brd-content (FR-01, FR-03, FR-04, FR-06, RTL screenshots)",
+      "status": "PASS",
+      "detail": "Preview OK; RTL 0px overflow on Desktop/Tablet/Mobile"
+    },
+    {
+      "id": "BROWSER-J2-CENTER-TRACKING",
+      "name": "Teacher /teacher/center-tracking (FR-08 bulk save, FR-09 create + HIGH-11 inline edit + 47.25 grade)",
+      "status": "PASS",
+      "detail": "HW 200, Exam 201, Grade 47.25 (200), Inline Edit maxScore=60 (200)"
+    },
+    {
+      "id": "BROWSER-J3-STUDENT-COURSE-TO-LECTURE",
+      "name": "Online Student navigates CourseDetailsPage -> /student/online/lecture/:id (HIGH-07, FR-02, FR-05, FR-07)",
+      "status": "PASS",
+      "detail": "Navigated via CourseDetailsPage -> Unified Lecture; Scheduled & Gated 0 leaked URLs"
+    },
+    {
+      "id": "BROWSER-J4-PARENT-READONLY",
+      "name": "Parent /parent/offline-records displays linked child homework & 47.25 grade read-only (HIGH-08)",
+      "status": "PASS",
+      "detail": "Linked child COMPLETED homework & 47.25 grade visible read-only; RTL 0px overflow"
+    },
+    {
+      "id": "BROWSER-J5-PM-AND-ACCOUNTANT",
+      "name": "Primary Manager accesses /admin/brd-content; Accountant redirected from /teacher/brd-content",
+      "status": "PASS",
+      "detail": "PM /admin/brd-content OK; Accountant redirected to /unauthorized"
+    }
+  ]
+}

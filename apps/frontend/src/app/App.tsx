@@ -1,4 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { Toaster } from 'sonner';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AuthProvider } from './contexts/AuthContext';
 import { SocketProvider } from './contexts/SocketContext';
@@ -30,6 +31,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider>
+        <Toaster position="top-center" richColors dir="rtl" />
         <SplashScreen />
         <LanguageProvider>
           <AuthProvider>

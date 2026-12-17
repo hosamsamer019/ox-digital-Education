@@ -1,0 +1,15 @@
+# OX-DIGITAL Education â€” Phase 1.12 Local-Only Synthetic Test Accounts
+# Target DB: ox_digital_disposable_p112 (127.0.0.1:5436 ONLY â€” DISPOSABLE)
+# DO NOT COMMIT THIS FILE OR COPY TO PRODUCTION
+
+managerA | email=p112.manager.a@ox-verify.invalid | password=P112!PXWB0ieYVembMFVq9a | dbRole=ADMIN | isPrimaryManager=true | loginRole=PRIMARY_MANAGER | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+nonPmAdminA | email=p112.nonpm.admin.a@ox-verify.invalid | password=P112!e4rCnw1NXUsHkHKL9a | dbRole=ADMIN | isPrimaryManager=false | loginRole=ADMIN | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+legacyPmA | email=p112.legacy.pm.a@ox-verify.invalid | password=P112!SkdMj68KOOCNALd69a | dbRole=PRIMARY_MANAGER | isPrimaryManager=false | loginRole=PRIMARY_MANAGER | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+accountantA | email=p112.accountant.a@ox-verify.invalid | password=P112!hBZY6yAYZdoPenWb9a | dbRole=ACCOUNTANT | isPrimaryManager=false | loginRole=ACCOUNTANT | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+teacherA | email=p112.teacher.a@ox-verify.invalid | password=P112!HtFMDCovBdEnLTP09a | dbRole=TEACHER | isPrimaryManager=false | loginRole=TEACHER | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+studentOnlineA | email=p112.student.online.a@ox-verify.invalid | password=P112!XVYZDWZqE6nan6GW9a | dbRole=ONLINE_STUDENT | isPrimaryManager=false | loginRole=ONLINE_STUDENT | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+studentCenterA | email=p112.student.center.a@ox-verify.invalid | password=P112!0yo1qg_8jQQ-kPqq9a | dbRole=CENTER_STUDENT | isPrimaryManager=false | loginRole=CENTER_STUDENT | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+parentA | email=p112.parent.a@ox-verify.invalid | password=P112!8TzY4dxYawdptNEk9a | dbRole=PARENT | isPrimaryManager=false | loginRole=PARENT | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+disabledStudentA | email=p112.disabled.student.a@ox-verify.invalid | password=P112!06sllcbRMw825asQ9a | dbRole=ONLINE_STUDENT | isPrimaryManager=false | loginRole=ONLINE_STUDENT | institution=b8496627-bd12-4153-8c31-e95b24b43a5e
+managerB | email=p112.manager.b@example.test | password=P112!K-GzOyDr-6wlXxHy9a | dbRole=ADMIN | isPrimaryManager=true | loginRole=PRIMARY_MANAGER | institution=c0f8b8af-d055-44e8-bdde-120688380753
+studentOnlineB | email=p112.student.online.b@example.test | password=P112!oLxAmgPqKzBhbXDo9a | dbRole=ONLINE_STUDENT | isPrimaryManager=false | loginRole=ONLINE_STUDENT | institution=c0f8b8af-d055-44e8-bdde-120688380753

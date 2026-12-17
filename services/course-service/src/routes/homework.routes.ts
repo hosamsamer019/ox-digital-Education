@@ -11,9 +11,14 @@ import {
   submitHomework,
   getStudentSubmission
 } from '../controllers/homework.controller.js';
+import { tenantContextMiddleware } from '@shared/utils';
 import { verifyToken, checkRole } from '../middlewares/auth.middleware.js';
 
 const router = Router();
+
+// Enforce authentication and authoritative tenant isolation across all homework routes
+router.use(verifyToken);
+router.use(tenantContextMiddleware({ requireTenant: true }));
 
 // Public / Student accessible GET routes
 router.get('/', verifyToken, getAllHomeworks);

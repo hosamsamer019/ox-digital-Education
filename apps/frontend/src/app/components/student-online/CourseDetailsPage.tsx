@@ -52,7 +52,7 @@ export default function CourseDetailsPage() {
                 title: l.title,
                 duration: l.duration ? `${l.duration} دقيقة` : 'غير محدد',
                 completed: isCompleted,
-                locked: false
+                locked: Boolean(l.isLocked || l.accessState === 'SCHEDULED' || l.accessState === 'PREREQUISITE_LOCKED')
               };
             });
             setLessons(mappedLessons);
@@ -166,7 +166,7 @@ export default function CourseDetailsPage() {
             {lessons.map((lesson, idx) => (
               <div
                 key={lesson.id}
-                onClick={() => !lesson.locked && navigate(`/student/online/videos/${lesson.id}`)}
+                onClick={() => navigate(`/student/online/lecture/${lesson.id}`)}
                 className={`${wellBg} p-4 rounded-xl border flex items-center justify-between gap-4 cursor-pointer hover:border-slate-700 transition-all group`}
               >
                 <div className="flex items-center gap-3.5 min-w-0">
@@ -212,7 +212,7 @@ export default function CourseDetailsPage() {
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    navigate(`/student/online/videos/${lesson.id}`);
+                    navigate(`/student/online/lecture/${lesson.id}`);
                   }}
                   className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                     lesson.completed

@@ -45,8 +45,8 @@ export default function TeacherIncomePage() {
       if (months.length > 0) {
         setSelectedMonth(months[0]);
       } else {
-        const now = new Date();
-        setSelectedMonth(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+        const cairoMonth = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()).slice(0, 7);
+        setSelectedMonth(cairoMonth);
       }
     } catch (err: any) {
       console.error('Failed to load income report', err);
@@ -261,6 +261,14 @@ export default function TeacherIncomePage() {
                     <div key={grade} className="py-3 flex items-center justify-between">
                       <span className="text-sm font-medium text-gray-800">
                         {grade === 'PRIMARY_1' ? 'الصف الأول الابتدائي' :
+                         grade === 'PRIMARY_2' ? 'الصف الثاني الابتدائي' :
+                         grade === 'PRIMARY_3' ? 'الصف الثالث الابتدائي' :
+                         grade === 'PRIMARY_4' ? 'الصف الرابع الابتدائي' :
+                         grade === 'PRIMARY_5' ? 'الصف الخامس الابتدائي' :
+                         grade === 'PRIMARY_6' ? 'الصف السادس الابتدائي' :
+                         grade === 'PREP_1' ? 'الصف الأول الإعدادي' :
+                         grade === 'PREP_2' ? 'الصف الثاني الإعدادي' :
+                         grade === 'PREP_3' ? 'الصف الثالث الإعدادي' :
                          grade === 'SECONDARY_1' ? 'الصف الأول الثانوي' :
                          grade === 'SECONDARY_2' ? 'الصف الثاني الثانوي' :
                          grade === 'SECONDARY_3' ? 'الصف الثالث الثانوي' : grade}

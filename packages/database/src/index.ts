@@ -45,8 +45,9 @@ export function validateDatabaseTarget(connectionUrl?: string): void {
   const isContainerTarget = hostname === 'ox-digital-isolated-dev-postgres';
 
   if (isHostTarget) {
-    if (port !== '5433') {
-      throw new Error('Fatal: Host connection requires authorized development port 5433. Port 5432 and other targets are strictly forbidden. Database connection halted.');
+    const isDisposableOnP112Port = port === '5436' && dbName.startsWith('ox_digital_disposable_');
+    if (port !== '5433' && port !== '5435' && !isDisposableOnP112Port) {
+      throw new Error('Fatal: Host connection requires authorized development port 5433, isolated verify port 5435, or disposable test port 5436. Port 5432 and other targets are strictly forbidden. Database connection halted.');
     }
   } else if (isContainerTarget) {
     if (port !== '5432' && port !== '') {

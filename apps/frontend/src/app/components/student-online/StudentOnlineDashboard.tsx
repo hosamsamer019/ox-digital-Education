@@ -1,7 +1,7 @@
 import { useLanguage, t } from '../../contexts/LanguageContext';
 import { useEffect, useState } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
-import { FileText, ClipboardCheck, BarChart3, MessageCircle, User, Home, BookOpen, Brain, Target, CreditCard, Settings } from 'lucide-react';
+import { FileText, ClipboardCheck, ClipboardList, BarChart3, MessageCircle, User, Home, BookOpen, Brain, Target, CreditCard, Settings } from 'lucide-react';
 import SharedLayout, { MenuItem } from '../shared/SharedLayout';
 import VideoPlayerPage from './VideoPlayerPage';
 import HomeworkPage from '../student-shared/HomeworkPage';
@@ -18,6 +18,8 @@ import AdaptiveLearningPage from '../ai/AdaptiveLearningPage';
 import { userService } from '../../services/user.service';
 import { useSmartNavigationCounters } from '../../hooks/useSmartNavigationCounters';
 import AssessmentReviewPage from '../../pages/AssessmentReviewPage';
+import BrdUnifiedLecturePage from '../student-shared/BrdUnifiedLecturePage';
+import StudentOfflineRecordsPage from '../student-shared/StudentOfflineRecordsPage';
 
 const baseMenuItems: MenuItem[] = [
   { path: '/student/online/home', icon: Home, label: 'الرئيسية', labelKey: 'studentMenuHome' },
@@ -26,6 +28,7 @@ const baseMenuItems: MenuItem[] = [
   { path: '/student/online/homework', icon: FileText, label: 'الواجبات', labelKey: 'studentMenuHomework' },
   { path: '/student/online/exams', icon: ClipboardCheck, label: 'الامتحانات', labelKey: 'studentMenuExams' },
   { path: '/student/online/results', icon: BarChart3, label: 'نتائجي', labelKey: 'studentMenuResults' },
+  { path: '/student/online/offline-records', icon: ClipboardList, label: 'واجبات ودرجات السنتر', labelKey: 'studentMenuOfflineRecords' },
   { path: '/student/online/solver', icon: Brain, label: 'حل المسائل AI', labelKey: 'studentMenuSolver' },
   { path: '/student/online/learning-path', icon: Target, label: 'مسار التعلم', labelKey: 'studentMenuLearningPath' },
   { path: '/student/online/chatbot', icon: MessageCircle, label: 'المساعد الذكي', labelKey: 'studentMenuChatbot' },
@@ -63,6 +66,8 @@ export default function StudentOnlineDashboard() {
         <Route path="/home" element={<StudentHomePage />} />
         <Route path="/courses" element={<CoursesPage />} />
         <Route path="/courses/:courseId" element={<CourseDetailsPage />} />
+        <Route path="/lecture/:lessonId" element={<BrdUnifiedLecturePage />} />
+        <Route path="/offline-records" element={<StudentOfflineRecordsPage />} />
         <Route path="/videos/:videoId" element={<VideoPlayerPage />} />
         <Route path="/subscriptions" element={<StudentSubscriptionsPage />} />
         <Route path="/homework" element={<HomeworkPage />} />

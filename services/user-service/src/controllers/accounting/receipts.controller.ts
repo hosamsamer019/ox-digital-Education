@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { db } from '../../../../../packages/database/src/index.js';
-import { AuthRequest } from '../../middlewares/auth.middleware.js';
+import { AuthRequest, isAuthorizedPrimaryManager } from '../../middlewares/auth.middleware.js';
 import { logger } from '@shared/utils';
 import {
   computeReceiptDigest,
@@ -10,6 +10,19 @@ import {
 } from '../../services/receiptPdf.service.js';
 
 export { computeReceiptDigest };
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHeaderFilename(value: string): string {
+  return String(value || 'receipt').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+}
 
 /**
  * GET /api/accounting/receipts/:id
@@ -79,6 +92,8 @@ export const getReceiptDetails = async (req: AuthRequest, res: Response) => {
           message: 'Forbidden: Branch accountants can only access receipts of their assigned branch.'
         });
       }
+    } else if (!isAuthorizedPrimaryManager(req.user)) {
+      return res.status(403).json({ message: 'Forbidden: Unauthorized role for receipt access' });
     }
 
     const digitalDigest = computeReceiptDigest(collection);
@@ -191,6 +206,8 @@ export const getReceiptPdf = async (req: AuthRequest, res: Response) => {
           message: 'Forbidden: Branch accountants can only access receipts of their assigned branch.'
         });
       }
+    } else if (!isAuthorizedPrimaryManager(req.user)) {
+      return res.status(403).json({ message: 'Forbidden: Unauthorized role for receipt access' });
     }
 
     const digest = computeReceiptDigest(collection);
@@ -222,8 +239,9 @@ export const getReceiptPdf = async (req: AuthRequest, res: Response) => {
       }
     }
 
+    const safeReceiptFilename = sanitizeHeaderFilename(`receipt-${collection.receiptNumber}.pdf`);
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="receipt-${collection.receiptNumber}.pdf"`);
+    res.setHeader('Content-Disposition', `inline; filename="${safeReceiptFilename}"`);
     res.setHeader('Content-Length', pdfBuffer.length);
     res.setHeader('X-Receipt-Digest', servedDigest);
     res.setHeader('Cache-Control', 'private, max-age=3600');
@@ -293,6 +311,8 @@ export const getReceiptHtml = async (req: AuthRequest, res: Response) => {
       if (collection.branchId !== accountantBranchId) {
         return res.status(403).send('<h1>Forbidden: Branch accountants can only access receipts of their assigned branch</h1>');
       }
+    } else if (!isAuthorizedPrimaryManager(req.user)) {
+      return res.status(403).send('<h1>Forbidden: Unauthorized role for receipt access</h1>');
     }
 
     const digest = computeReceiptDigest(collection);
@@ -302,18 +322,18 @@ export const getReceiptHtml = async (req: AuthRequest, res: Response) => {
     });
 
     const tendersList = (collection.tenders || [])
-      .map((t: any) => `<li><strong>${t.tenderType}:</strong> ${Number(t.amount).toFixed(2)} EGP ${t.cardLastFour ? `(بطاقة تنتهي بـ ${t.cardLastFour})` : ''}</li>`)
+      .map((t: any) => `<li><strong>${escapeHtml(t.tenderType)}:</strong> ${Number(t.amount).toFixed(2)} EGP ${t.cardLastFour ? `(بطاقة تنتهي بـ ${escapeHtml(t.cardLastFour)})` : ''}</li>`)
       .join('');
 
     const allocationsList = (collection.allocations || [])
-      .map((a: any) => `<tr><td>استحقاق أكاديمي #${a.obligation?.scheduleItemNumber || '-'}</td><td>${a.obligation?.dueDate ? new Date(a.obligation.dueDate).toISOString().slice(0, 10) : '-'}</td><td>${Number(a.amount).toFixed(2)} EGP</td></tr>`)
+      .map((a: any) => `<tr><td>استحقاق أكاديمي #${escapeHtml(a.obligation?.scheduleItemNumber || '-')}</td><td>${escapeHtml(a.obligation?.dueDate ? new Date(a.obligation.dueDate).toISOString().slice(0, 10) : '-')}</td><td>${Number(a.amount).toFixed(2)} EGP</td></tr>`)
       .join('');
 
     const html = `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
-  <title>إيصال سداد رقم ${collection.receiptNumber}</title>
+  <title>إيصال سداد رقم ${escapeHtml(collection.receiptNumber)}</title>
   <style>
     body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 24px; color: #1e293b; background: #fff; }
     .receipt-container { max-width: 650px; margin: 0 auto; border: 2px solid #0f172a; padding: 24px; border-radius: 8px; }
@@ -345,16 +365,16 @@ export const getReceiptHtml = async (req: AuthRequest, res: Response) => {
   </div>
   <div class="receipt-container">
     <div class="header">
-      <h1>${collection.institution?.name || 'OX-DIGITAL Education'}</h1>
-      <p>فرع: ${collection.branch?.name || 'المركز الرئيسي'} | إيصال سداد رسوم دراسية</p>
+      <h1>${escapeHtml(collection.institution?.name || 'OX-DIGITAL Education')}</h1>
+      <p>فرع: ${escapeHtml(collection.branch?.name || 'المركز الرئيسي')} | إيصال سداد رسوم دراسية</p>
     </div>
 
     <div class="meta-grid">
-      <div class="meta-item"><strong>رقم الإيصال:</strong> ${collection.receiptNumber}</div>
-      <div class="meta-item"><strong>التاريخ والوقت:</strong> ${formattedDate}</div>
-      <div class="meta-item"><strong>اسم الطالب:</strong> ${collection.student?.name || '-'}</div>
-      <div class="meta-item"><strong>اسم القائم بالسداد:</strong> ${collection.payerName || collection.student?.name || '-'}</div>
-      <div class="meta-item"><strong>المحصل المسؤول:</strong> ${collection.cashier?.name || collection.cashier?.email || '-'}</div>
+      <div class="meta-item"><strong>رقم الإيصال:</strong> ${escapeHtml(collection.receiptNumber)}</div>
+      <div class="meta-item"><strong>التاريخ والوقت:</strong> ${escapeHtml(formattedDate)}</div>
+      <div class="meta-item"><strong>اسم الطالب:</strong> ${escapeHtml(collection.student?.name || '-')}</div>
+      <div class="meta-item"><strong>اسم القائم بالسداد:</strong> ${escapeHtml(collection.payerName || collection.student?.name || '-')}</div>
+      <div class="meta-item"><strong>المحصل المسؤول:</strong> ${escapeHtml(collection.cashier?.name || collection.cashier?.email || '-')}</div>
       <div class="meta-item">
         <strong>حالة الإيصال:</strong> 
         <span class="badge ${collection.status === 'COLLECTED' ? 'badge-paid' : 'badge-reversed'}">

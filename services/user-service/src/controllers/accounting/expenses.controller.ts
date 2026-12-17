@@ -51,26 +51,26 @@ export const createExpenseVoucher = async (req: AuthRequest, res: Response) => {
     const numAmount = Number(amount);
     const userRole = (req.user?.role || '').toUpperCase();
 
-    // Strict branch scoping for Accountants
-    if (userRole === 'ACCOUNTANT') {
-      const accountantBranchId = req.user?.branchId;
-      if (!accountantBranchId) {
+    // Strict branch scoping for Accountants and Teachers
+    if (userRole === 'ACCOUNTANT' || userRole === 'TEACHER') {
+      const staffBranchId = req.user?.branchId;
+      if (!staffBranchId) {
         return res.status(403).json({
           success: false,
-          error: 'ACCOUNTANT_BRANCH_UNASSIGNED',
-          message: 'Forbidden: Accountant is not assigned to any branch.'
+          error: `${userRole}_BRANCH_UNASSIGNED`,
+          message: `Forbidden: ${userRole} is not assigned to any branch.`
         });
       }
-      if (branchId && branchId !== accountantBranchId) {
+      if (branchId && branchId !== staffBranchId) {
         return res.status(403).json({
           success: false,
           error: 'CROSS_BRANCH_ACCESS_DENIED',
-          message: 'Forbidden: Accountants cannot create expense vouchers for other branches.'
+          message: `Forbidden: ${userRole} cannot create expense vouchers for other branches.`
         });
       }
     }
 
-    const targetBranchId = userRole === 'ACCOUNTANT'
+    const targetBranchId = (userRole === 'ACCOUNTANT' || userRole === 'TEACHER')
       ? (req.user?.branchId as string)
       : (branchId || defaultBranchId || (await db.branch.findFirst({
           where: { institutionId: institutionId as string, isDefault: true }
@@ -78,6 +78,46 @@ export const createExpenseVoucher = async (req: AuthRequest, res: Response) => {
 
     if (!targetBranchId) {
       return res.status(400).json({ message: 'Valid branchId required for expense voucher' });
+    }
+
+    const verifiedBranch = await db.branch.findFirst({
+      where: { id: targetBranchId, institutionId: institutionId as string },
+      select: { id: true }
+    });
+    if (!verifiedBranch) {
+      return res.status(403).json({
+        success: false,
+        error: 'INVALID_BRANCH_SCOPE',
+        message: 'Forbidden: Target branch does not belong to your institution.'
+      });
+    }
+
+    if (cashboxId) {
+      const verifiedCashbox = await db.cashbox.findFirst({
+        where: { id: cashboxId, institutionId: institutionId as string, branchId: targetBranchId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!verifiedCashbox) {
+        return res.status(403).json({
+          success: false,
+          error: 'INVALID_CASHBOX_SCOPE',
+          message: 'Forbidden: Cashbox does not belong to the target branch and institution.'
+        });
+      }
+    }
+
+    if (bankAccountId) {
+      const verifiedBankAccount = await db.bankAccount.findFirst({
+        where: { id: bankAccountId, institutionId: institutionId as string, status: 'ACTIVE' },
+        select: { id: true, branchId: true }
+      });
+      if (!verifiedBankAccount || (verifiedBankAccount.branchId && verifiedBankAccount.branchId !== targetBranchId)) {
+        return res.status(403).json({
+          success: false,
+          error: 'INVALID_BANK_ACCOUNT_SCOPE',
+          message: 'Forbidden: Bank account does not belong to your institution or target branch.'
+        });
+      }
     }
 
     const voucherNumber = generateVoucherNumber();
@@ -229,7 +269,6 @@ export const approveExpenseVoucher = async (req: AuthRequest, res: Response) => 
   try {
     const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
     const reviewerId = req.user?.userId;
-    const reviewerRole = (req.user?.role || '').toUpperCase();
     const { id } = req.params;
     const { decision, notes } = req.body;
 
@@ -364,6 +403,27 @@ export const disburseExpenseVoucher = async (req: AuthRequest, res: Response) =>
 
     const result = await db.$transaction(async (tx) => {
       let resolvedCashboxId = cashboxId || voucher.cashboxId;
+      let resolvedBankAccountId = (req.body.bankAccountId as string | undefined) || voucher.bankAccountId;
+
+      // Atomically claim the APPROVED voucher first to prevent concurrent double-disbursement
+      const claimResult = await tx.expenseVoucher.updateMany({
+        where: {
+          id: voucher.id,
+          institutionId: institutionId as string,
+          branchId: voucher.branchId,
+          status: 'APPROVED'
+        },
+        data: {
+          status: 'APPLIED',
+          disbursedById: disburserId,
+          disbursedAt: new Date(),
+          notes: notes ? (voucher.notes ? `${voucher.notes} | ${notes}` : notes) : voucher.notes
+        }
+      });
+
+      if (claimResult.count !== 1) {
+        throw new Error('Expense voucher is no longer in APPROVED state or was already disbursed');
+      }
 
       if (voucher.paymentSource === 'CASHBOX') {
         if (!resolvedCashboxId) {
@@ -377,33 +437,34 @@ export const disburseExpenseVoucher = async (req: AuthRequest, res: Response) =>
           throw new Error('An active cashbox is required to disburse cash expenses');
         }
 
-        const cashbox = await tx.cashbox.findFirst({
-          where: { id: resolvedCashboxId, institutionId: institutionId as string, branchId: voucher.branchId, status: 'ACTIVE', deletedAt: null }
-        });
-
-        if (!cashbox) {
-          throw new Error('Cashbox not found or is inactive');
-        }
-
-        if (Number(cashbox.currentBalance) < amountNum) {
-          throw new Error(`Insufficient cashbox balance (${cashbox.currentBalance} EGP) for voucher amount (${amountNum} EGP)`);
-        }
-
-        const updatedCashbox = await tx.cashbox.update({
-          where: { id: cashbox.id },
+        const cashboxDebit = await tx.cashbox.updateMany({
+          where: {
+            id: resolvedCashboxId,
+            institutionId: institutionId as string,
+            branchId: voucher.branchId,
+            status: 'ACTIVE',
+            deletedAt: null,
+            currentBalance: { gte: amountNum }
+          },
           data: {
             currentBalance: { decrement: amountNum }
           }
         });
 
+        if (cashboxDebit.count !== 1) {
+          throw new Error(`Insufficient active cashbox balance or invalid cashbox for voucher amount (${amountNum} EGP)`);
+        }
+
+        const updatedCashbox = await tx.cashbox.findUnique({ where: { id: resolvedCashboxId } });
+
         await tx.cashboxTransaction.create({
           data: {
             institutionId: institutionId as string,
             branchId: voucher.branchId,
-            cashboxId: cashbox.id,
+            cashboxId: resolvedCashboxId,
             type: 'EXPENSE',
             amount: amountNum,
-            balanceAfter: updatedCashbox.currentBalance,
+            balanceAfter: updatedCashbox?.currentBalance ?? 0,
             businessDate: new Date().toISOString().slice(0, 10),
             actorUserId: disburserId,
             actorRole: (disburserRole as any) || 'ACCOUNTANT',
@@ -413,22 +474,72 @@ export const disburseExpenseVoucher = async (req: AuthRequest, res: Response) =>
             status: 'POSTED'
           }
         });
+      } else if (voucher.paymentSource === 'BANK_ACCOUNT') {
+        if (!resolvedBankAccountId) {
+          throw new Error('An active bank account is required to disburse bank expenses');
+        }
+
+        const bankAccount = await tx.bankAccount.findFirst({
+          where: { id: resolvedBankAccountId, institutionId: institutionId as string, status: 'ACTIVE' }
+        });
+
+        if (!bankAccount) {
+          throw new Error('Bank account not found in your institution or is inactive');
+        }
+
+        if (bankAccount.branchId && bankAccount.branchId !== voucher.branchId) {
+          throw new Error('Forbidden: Bank account belongs to another branch');
+        }
+
+        const bankDebit = await tx.bankAccount.updateMany({
+          where: {
+            id: bankAccount.id,
+            institutionId: institutionId as string,
+            status: 'ACTIVE',
+            currentBalance: { gte: amountNum }
+          },
+          data: {
+            currentBalance: { decrement: amountNum }
+          }
+        });
+
+        if (bankDebit.count !== 1) {
+          throw new Error(`Insufficient bank account balance for voucher amount (${amountNum} EGP)`);
+        }
+
+        const normalizedVoucherRef = voucher.voucherNumber.startsWith('EXP-')
+          ? voucher.voucherNumber
+          : `EXP-${voucher.voucherNumber}`;
+
+        await tx.bankTransaction.create({
+          data: {
+            institutionId: institutionId as string,
+            bankAccountId: bankAccount.id,
+            referenceNumber: `${normalizedVoucherRef}-${voucher.id.slice(0, 8)}`,
+            transactionDate: new Date(),
+            amount: amountNum,
+            direction: 'DEBIT',
+            status: 'MATCHED',
+            matchedExpenseId: voucher.id,
+            rawDescription: `Expense disbursement #${voucher.voucherNumber} to ${voucher.payeeName}`,
+            matchedAt: new Date(),
+            matchedByUserId: disburserId
+          }
+        });
       }
 
       const disbursedVoucher = await tx.expenseVoucher.update({
         where: { id: voucher.id },
         data: {
-          status: 'APPLIED',
-          disbursedById: disburserId,
-          disbursedAt: new Date(),
-          cashboxId: resolvedCashboxId || null,
-          notes: notes ? (voucher.notes ? `${voucher.notes} | ${notes}` : notes) : voucher.notes
+          cashboxId: voucher.paymentSource === 'CASHBOX' ? (resolvedCashboxId || null) : voucher.cashboxId,
+          bankAccountId: voucher.paymentSource === 'BANK_ACCOUNT' ? (resolvedBankAccountId || null) : voucher.bankAccountId
         },
         include: {
           preparedBy: { select: { id: true, name: true, email: true } },
           approvedBy: { select: { id: true, name: true, email: true } },
           disbursedBy: { select: { id: true, name: true, email: true } },
-          cashbox: { select: { id: true, name: true, code: true } }
+          cashbox: { select: { id: true, name: true, code: true } },
+          bankAccount: { select: { id: true, bankName: true, accountNumber: true } }
         }
       });
 

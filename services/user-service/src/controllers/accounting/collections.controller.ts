@@ -50,11 +50,10 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
       idempotencyKey
     } = req.body;
 
-    if (!studentId || !amount || Number(amount) <= 0) {
-      return res.status(400).json({ message: 'Invalid payload: studentId and positive amount are required' });
-    }
-
     const numAmount = Number(amount);
+    if (!studentId || amount === undefined || amount === null || !Number.isFinite(numAmount) || numAmount <= 0) {
+      return res.status(400).json({ message: 'Invalid payload: studentId and finite positive amount are required' });
+    }
 
     // Idempotency Check
     if (idempotencyKey) {
@@ -95,11 +94,11 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
           message: 'Forbidden: Accountant is not assigned to any branch.'
         });
       }
-      if (student.branchId && student.branchId !== accountantBranchId) {
+      if (!student.branchId || student.branchId !== accountantBranchId) {
         return res.status(403).json({
           success: false,
           error: 'CROSS_BRANCH_ACCESS_DENIED',
-          message: 'Forbidden: Accountants cannot record collections for students assigned to other branches.'
+          message: 'Forbidden: Accountants cannot record collections for unassigned students or students in other branches.'
         });
       }
     }
@@ -114,6 +113,8 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'No valid branch resolved for collection' });
     }
 
+    const ALLOWED_TENDER_METHODS = new Set(['CASH', 'POS_CARD', 'BANK_TRANSFER', 'CHEQUE', 'OTHER']);
+
     // Validate tenders or default to single tender
     let normalizedTenders: Array<{
       tenderType: 'CASH' | 'POS_CARD' | 'BANK_TRANSFER' | 'CHEQUE' | 'OTHER';
@@ -127,8 +128,8 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
 
     if (Array.isArray(tenders) && tenders.length > 0) {
       normalizedTenders = tenders.map((t: any) => ({
-        tenderType: t.tenderType || t.method || 'CASH',
-        amount: Number(t.amount || 0),
+        tenderType: String(t.tenderType || t.method || 'CASH').trim().toUpperCase() as any,
+        amount: Number(t.amount),
         cashboxId: t.cashboxId || null,
         posTerminalId: t.posTerminalId || null,
         posAuthCode: t.posAuthCode || null,
@@ -137,10 +138,30 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
       }));
     } else {
       normalizedTenders = [{
-        tenderType: (req.body.paymentMethod || 'CASH') as any,
+        tenderType: String(req.body.paymentMethod || 'CASH').trim().toUpperCase() as any,
         amount: numAmount,
         cashboxId: cashboxId || null
       }];
+    }
+
+    // Reject unsupported or malformed tender methods
+    const invalidMethodTender = normalizedTenders.find(t => !ALLOWED_TENDER_METHODS.has(t.tenderType));
+    if (invalidMethodTender) {
+      return res.status(400).json({
+        success: false,
+        error: 'INVALID_TENDER_METHOD',
+        message: `Unsupported payment tender method: '${invalidMethodTender.tenderType}'. Allowed methods: CASH, POS_CARD, BANK_TRANSFER, CHEQUE, OTHER.`
+      });
+    }
+
+    // Reject negative, zero, or non-finite tender amounts
+    const invalidTender = normalizedTenders.find(t => !Number.isFinite(t.amount) || t.amount <= 0);
+    if (invalidTender) {
+      return res.status(400).json({
+        success: false,
+        error: 'INVALID_TENDER_AMOUNT',
+        message: 'Every tender amount must be a finite positive number greater than 0.'
+      });
     }
 
     // Verify sum of tenders equals total amount
@@ -156,13 +177,31 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
     let resolvedCashbox: any = null;
 
     if (cashTenders.length > 0) {
-      const targetCashboxId = cashboxId || cashTenders[0].cashboxId;
+      const explicitCashboxIds = Array.from(
+        new Set([cashboxId, ...cashTenders.map(t => t.cashboxId)].filter(Boolean) as string[])
+      );
+
+      if (explicitCashboxIds.length > 1) {
+        return res.status(400).json({
+          success: false,
+          error: 'MULTIPLE_CASHBOXES_NOT_SUPPORTED',
+          message: 'All cash tenders in a single collection must target the same branch cashbox.'
+        });
+      }
+
+      const targetCashboxId = explicitCashboxIds[0];
       if (targetCashboxId) {
         resolvedCashbox = await db.cashbox.findFirst({
-          where: { id: targetCashboxId, institutionId: institutionId as string, status: 'ACTIVE', deletedAt: null }
+          where: {
+            id: targetCashboxId,
+            institutionId: institutionId as string,
+            branchId: targetBranchId,
+            status: 'ACTIVE',
+            deletedAt: null
+          }
         });
       } else {
-        // Fallback: find first active cashbox for branch or institution
+        // Fallback: find first active cashbox for branch
         resolvedCashbox = await db.cashbox.findFirst({
           where: { institutionId: institutionId as string, branchId: targetBranchId, status: 'ACTIVE', deletedAt: null }
         });
@@ -170,7 +209,7 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
 
       if (!resolvedCashbox) {
         return res.status(400).json({
-          message: 'An active cashbox is required to receive cash payments'
+          message: 'An active cashbox belonging to the target branch is required to receive cash payments'
         });
       }
     }
@@ -624,6 +663,14 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
       return res.status(401).json({ message: 'Unauthorized: Missing tenant or user identity' });
     }
 
+    if (!isAuthorizedPrimaryManager(req.user)) {
+      return res.status(403).json({
+        success: false,
+        error: 'MANAGER_REVERSAL_REQUEST_ONLY',
+        message: 'Forbidden: Only the Primary Manager may submit collection reversal requests.'
+      });
+    }
+
     if (!reason || !reason.trim()) {
       return res.status(400).json({ message: 'Reversal reason is mandatory' });
     }
@@ -637,35 +684,6 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ message: 'Collection not found' });
     }
 
-    const userRole = (req.user?.role || '').toUpperCase();
-    const currentUserId = req.user?.userId;
-
-    if (userRole === 'PARENT') {
-      if (collection.student?.parentId !== currentUserId) {
-        return res.status(403).json({ message: 'Forbidden: Cannot access collections of non-linked students' });
-      }
-    } else if (['STUDENT', 'ONLINE_STUDENT', 'CENTER_STUDENT'].includes(userRole)) {
-      if (collection.studentId !== currentUserId) {
-        return res.status(403).json({ message: 'Forbidden: Cannot access collections of other students' });
-      }
-    } else if (userRole === 'ACCOUNTANT') {
-      const accountantBranchId = req.user?.branchId;
-      if (!accountantBranchId) {
-        return res.status(403).json({
-          success: false,
-          error: 'ACCOUNTANT_BRANCH_UNASSIGNED',
-          message: 'Forbidden: Accountant is not assigned to any branch.'
-        });
-      }
-      if (collection.branchId !== accountantBranchId) {
-        return res.status(403).json({
-          success: false,
-          error: 'CROSS_BRANCH_ACCESS_DENIED',
-          message: 'Forbidden: Branch accountants can only access collections of their assigned branch.'
-        });
-      }
-    }
-
     // Check for existing pending or approved reversals on this collection to prevent duplicate requests
     const existingReversals = await db.financialAdjustment.findMany({
       where: {
@@ -676,7 +694,15 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
     });
 
     const alreadyReversedOrPending = existingReversals.reduce((sum, r) => sum + Number(r.amount), 0);
-    const refundAmount = amount ? Number(amount) : Number(collection.amountCollected);
+    const refundAmount = amount !== undefined && amount !== null ? Number(amount) : Number(collection.amountCollected);
+
+    if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'INVALID_REVERSAL_AMOUNT',
+        message: 'Reversal amount must be a finite positive number greater than 0.'
+      });
+    }
 
     if (alreadyReversedOrPending + refundAmount > Number(collection.amountCollected)) {
       return res.status(400).json({
@@ -729,11 +755,11 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
       currency: 'EGP',
       reason: reason.trim(),
       requestedById: requesterId,
-      requestedByName: req.user?.email || 'Accountant'
+      requestedByName: req.user?.email || 'Primary Manager'
     });
 
     return res.status(201).json({
-      message: 'Reversal request submitted for manager approval',
+      message: 'Reversal request submitted for branch accountant approval',
       adjustment
     });
   } catch (error: any) {
@@ -758,8 +784,21 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
       return res.status(401).json({ message: 'Unauthorized: Missing tenant or user identity' });
     }
 
-    if (!isAuthorizedPrimaryManager(req.user)) {
-      return res.status(403).json({ message: 'Forbidden: Only Primary Managers can review reversals' });
+    if (reviewerRole !== 'ACCOUNTANT') {
+      return res.status(403).json({
+        success: false,
+        error: 'ACCOUNTANT_REVERSAL_APPROVAL_ONLY',
+        message: 'Forbidden: Only an assigned branch Accountant can approve or reject Manager reversal requests.'
+      });
+    }
+
+    const accountantBranchId = req.user?.branchId;
+    if (!accountantBranchId) {
+      return res.status(403).json({
+        success: false,
+        error: 'ACCOUNTANT_BRANCH_UNASSIGNED',
+        message: 'Forbidden: Accountant is not assigned to any branch.'
+      });
     }
 
     if (!['APPROVE', 'REJECT'].includes(decision)) {
@@ -767,12 +806,33 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
     }
 
     const adjustment = await db.financialAdjustment.findFirst({
-      where: { id: adjustmentId, institutionId: institutionId as string, status: 'PENDING_APPROVAL' },
+      where: {
+        id: adjustmentId,
+        institutionId: institutionId as string,
+        type: 'REFUND_REQUEST',
+        status: 'PENDING_APPROVAL'
+      },
       include: { student: true, preparedBy: true }
     });
 
     if (!adjustment) {
-      return res.status(404).json({ message: 'Pending adjustment not found' });
+      return res.status(404).json({ message: 'Pending reversal adjustment not found' });
+    }
+
+    if (!isAuthorizedPrimaryManager(adjustment.preparedBy as any)) {
+      return res.status(403).json({
+        success: false,
+        error: 'INVALID_REVERSAL_REQUESTER',
+        message: 'Forbidden: Only reversal requests submitted by an authorized Primary Manager can be approved.'
+      });
+    }
+
+    if (adjustment.branchId !== accountantBranchId) {
+      return res.status(403).json({
+        success: false,
+        error: 'CROSS_BRANCH_ACCESS_DENIED',
+        message: 'Forbidden: Accountants can only review reversal requests belonging to their assigned branch.'
+      });
     }
 
     // MANDATORY AUDIT RULE: Enforce anti-self-approval
@@ -801,7 +861,7 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
         currency: 'EGP',
         status: 'REJECTED',
         reviewedById: reviewerId,
-        reviewedByName: req.user?.email || 'Primary Manager',
+        reviewedByName: req.user?.email || 'Accountant',
         studentId: adjustment.studentId,
         requesterId: adjustment.preparedById
       });
@@ -848,15 +908,19 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
         throw new Error(`Reversal amount exceeds remaining eligible collection balance`);
       }
 
-      // 2. Mark adjustment approved (Separate compensating record)
-      const updatedAdj = await tx.financialAdjustment.update({
-        where: { id: adjustment.id },
+      // 2. Atomically claim and mark adjustment approved (prevents concurrent double-approval)
+      const claimResult = await tx.financialAdjustment.updateMany({
+        where: { id: adjustment.id, institutionId: institutionId as string, status: 'PENDING_APPROVAL' },
         data: {
           status: 'APPROVED',
           approvedById: reviewerId,
           approvedAt: new Date()
         }
       });
+      if (claimResult.count !== 1) {
+        throw new Error('Reversal adjustment is no longer pending approval or was already processed');
+      }
+      const updatedAdj = await tx.financialAdjustment.findUnique({ where: { id: adjustment.id } });
 
       // 3. Log Financial Audit Event (Immutability audit trail)
       await tx.financialAuditEvent.create({
@@ -922,10 +986,21 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
       const cashToDeduct = Math.round(totalCashInCollection * refundRatio * 100) / 100;
 
       if (cashToDeduct > 0 && collection.cashboxId) {
-        const updatedCashbox = await tx.cashbox.update({
-          where: { id: collection.cashboxId },
+        const cashboxDebit = await tx.cashbox.updateMany({
+          where: {
+            id: collection.cashboxId,
+            institutionId: institutionId as string,
+            branchId: collection.branchId,
+            status: 'ACTIVE',
+            deletedAt: null,
+            currentBalance: { gte: cashToDeduct }
+          },
           data: { currentBalance: { decrement: cashToDeduct } }
         });
+        if (cashboxDebit.count !== 1) {
+          throw new Error(`Insufficient active cashbox balance to deduct reversal amount (${cashToDeduct} EGP)`);
+        }
+        const updatedCashbox = await tx.cashbox.findUnique({ where: { id: collection.cashboxId } });
 
         await tx.cashboxTransaction.create({
           data: {
@@ -934,10 +1009,10 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
             cashboxId: collection.cashboxId,
             type: 'COLLECTION_REVERSED',
             amount: cashToDeduct,
-            balanceAfter: updatedCashbox.currentBalance,
+            balanceAfter: updatedCashbox?.currentBalance ?? 0,
             businessDate: new Date().toISOString().slice(0, 10),
             actorUserId: reviewerId,
-            actorRole: (reviewerRole as any) || 'PRIMARY_MANAGER',
+            actorRole: (reviewerRole as any) || 'ACCOUNTANT',
             referenceType: 'REVERSAL',
             referenceId: adjustment.id,
             notes: `Compensatory reversal entry for receipt #${collection.receiptNumber} via adjustment #${adjustment.adjustmentNumber}`,

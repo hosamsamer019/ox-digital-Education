@@ -53,9 +53,31 @@ router.get('/parent/children', verifyToken, getParentChildren);
 router.get('/profile', verifyToken, async (req: AuthRequest, res) => {
   try {
     const { db } = await import('../../../../packages/database/src/index.js');
+    // SEC-06: Explicit safe projection — excludes password hash and all sensitive auth fields
     const user = await db.user.findUnique({ 
       where: { id: req.user?.userId },
-      include: {
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        phone: true,
+        profilePictureUrl: true,
+        academicLevel: true,
+        country: true,
+        educationLevel: true,
+        gradeLevel: true,
+        language: true,
+        theme: true,
+        institutionId: true,
+        branchId: true,
+        parentId: true,
+        centerGroupId: true,
+        isPrimaryManager: true,
+        mustChangePassword: true,
+        financialAccessStatus: true,
+        createdAt: true,
+        updatedAt: true,
         centerGroup: true,
         branch: { select: { id: true, name: true, code: true, isOnline: true } },
         parent: { select: { id: true, name: true, email: true, phone: true } }

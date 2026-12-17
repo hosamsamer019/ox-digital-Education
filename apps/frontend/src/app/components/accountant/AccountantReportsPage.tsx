@@ -269,7 +269,8 @@ export default function AccountantReportsPage() {
   useEffect(() => {
     let parsedUser: any = null;
     try {
-      const raw = localStorage.getItem('user');
+      // NF-04: Read canonical 'edu-user' key (matching AuthContext)
+      const raw = localStorage.getItem('edu-user');
       if (raw) parsedUser = JSON.parse(raw);
     } catch {
       // ignore parse errors

@@ -1,0 +1,89 @@
+{
+  "timestamp": "2026-12-16T17:59:38.512Z",
+  "passed": 5,
+  "failed": 0,
+  "total": 5,
+  "consoleErrors": [],
+  "screenshots": [
+    {
+      "name": "online_student_offline_records",
+      "width": 1280,
+      "height": 800,
+      "file": "online_student_offline_records_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "online_student_offline_records",
+      "width": 768,
+      "height": 1024,
+      "file": "online_student_offline_records_768x1024.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "online_student_offline_records",
+      "width": 390,
+      "height": 844,
+      "file": "online_student_offline_records_390x844.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "admin_risk_detection",
+      "width": 1280,
+      "height": 800,
+      "file": "admin_risk_detection_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "admin_chatbot_management",
+      "width": 1280,
+      "height": 800,
+      "file": "admin_chatbot_management_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    },
+    {
+      "name": "accountant_reports",
+      "width": 1280,
+      "height": 800,
+      "file": "accountant_reports_1280x800.png",
+      "dir": "rtl",
+      "overflow": 0
+    }
+  ],
+  "results": [
+    {
+      "id": "LIVE-API-NF02",
+      "name": "NF-02: GET /api/courses/uploads returns 200 for Teacher and 403 for Student (not shadowed by /:id)",
+      "status": "PASS",
+      "detail": "Teacher 200, Student 403"
+    },
+    {
+      "id": "BROWSER-P20-ONLINE-STUDENT",
+      "name": "Online Student LOW-03 sidebar link, NF-08 global search, and RTL viewports",
+      "status": "PASS",
+      "detail": "LOW-03 + NF-08 search nav OK; 0px overflow on Desktop/Tablet/Mobile"
+    },
+    {
+      "id": "BROWSER-P20-ADMIN-RISK-CHATBOT",
+      "name": "Primary Manager /admin/risk (NF-06) & /admin/chatbot (NF-07)",
+      "status": "PASS",
+      "detail": "Dynamic /admin/risk OK; honest /admin/chatbot OK"
+    },
+    {
+      "id": "BROWSER-P20-ACCOUNTANT",
+      "name": "Accountant /accountant/reports (NF-04) & unauthorized route denial",
+      "status": "PASS",
+      "detail": "Reports OK; /admin/risk redirected to /unauthorized"
+    },
+    {
+      "id": "BROWSER-P20-PARENT-SIDEBAR",
+      "name": "Parent sidebar click to /parent/offline-records & /admin/risk denial",
+      "status": "PASS",
+      "detail": "Parent sidebar nav OK; /admin/risk redirected to /unauthorized"
+    }
+  ]
+}

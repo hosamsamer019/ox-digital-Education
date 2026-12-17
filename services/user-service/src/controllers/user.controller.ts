@@ -3,20 +3,24 @@ import { db } from '../../../../packages/database/src/index.js';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { isValidAcademicProfile } from '@shared/utils';
+import { isValidAcademicProfile, revokeAllUserSessions } from '@shared/utils';
 import { AuthRequest, isAuthorizedPrimaryManager } from '../middlewares/auth.middleware.js';
 
 export const getRisks = async (req: AuthRequest, res: Response) => {
   try {
     const requesterRole = (req.user?.role || '').toUpperCase();
     const isPrimaryManager = isAuthorizedPrimaryManager(req.user);
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
     if (!isPrimaryManager && requesterRole !== 'TEACHER') {
       return res.status(403).json({ message: 'Forbidden' });
     }
+    if (!requesterInstId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+    }
 
-    let courseWhere: any = {};
+    let courseWhere: any = { institutionId: requesterInstId };
     if (requesterRole === 'TEACHER') {
-      courseWhere = { teacherId: req.user?.userId };
+      courseWhere = { teacherId: req.user?.userId, institutionId: requesterInstId };
     }
 
     const enrollments = await db.courseEnrollment.findMany({
@@ -115,43 +119,51 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
     const search = req.query.search as string;
     const roleFilter = req.query.role as string;
 
-    let whereClause: any = {};
-    
-    if (search) {
-      whereClause.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { email: { contains: search, mode: 'insensitive' } }
-      ];
-    }
-    
-    if (roleFilter) {
-      whereClause.role = roleFilter;
-    }
-
     // Fail-closed Tenant Isolation (OD-701): Scope users strictly to authenticated institution
     const authoritativeInstitutionId =
       (req as any).tenantContext?.institutionId ?? (req.user as any)?.institutionId ?? null;
     if (!authoritativeInstitutionId) {
       return res.json({ data: [], total: 0, page, limit, totalPages: 0 });
     }
-    whereClause.institutionId = authoritativeInstitutionId;
+
+    const whereClause: any = {
+      institutionId: authoritativeInstitutionId,
+      deletedAt: null
+    };
+
+    if (search) {
+      whereClause.AND = [
+        {
+          OR: [
+            { name: { contains: search, mode: 'insensitive' } },
+            { email: { contains: search, mode: 'insensitive' } }
+          ]
+        }
+      ];
+    }
+
+    if (roleFilter) {
+      whereClause.role = roleFilter;
+    }
 
     const requesterRole = (req.user?.role || '').toUpperCase();
     const isPrimaryManager = isAuthorizedPrimaryManager(req.user);
     if (requesterRole === 'PARENT') {
-      whereClause = {
-        ...whereClause,
-        OR: [
-          { id: req.user?.userId },
-          { parentId: req.user?.userId }
-        ]
-      };
-    } else if (!isPrimaryManager && requesterRole !== 'TEACHER') {
+      whereClause.OR = [
+        { id: req.user?.userId },
+        { parentId: req.user?.userId }
+      ];
+    } else if (requesterRole === 'TEACHER') {
+      // SEC-07 & MED-06 (FR-08/FR-09): Teachers view themselves, enrolled/linked students, and institution center students (single-teacher scope)
+      whereClause.OR = [
+        { id: req.user?.userId },
+        { role: 'CENTER_STUDENT' },
+        { enrollments: { some: { course: { teacherId: req.user?.userId, institutionId: authoritativeInstitutionId } } } },
+        { studentTeacherLinks: { some: { teacherId: req.user?.userId } } }
+      ];
+    } else if (!isPrimaryManager) {
       // Students, ordinary non-primary admins, and others can only see their own record
-      whereClause = {
-        ...whereClause,
-        id: req.user?.userId
-      };
+      whereClause.id = req.user?.userId;
     }
     
     const [users, total] = await Promise.all([
@@ -364,10 +376,7 @@ export const createUser = async (req: AuthRequest, res: Response) => {
         return res.status(403).json({ message: 'Only the authenticated Primary Manager of the institution can provision an ACCOUNTANT account' });
       }
 
-      let requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
-      if (!requesterInstId && isPrimaryManager) {
-        requesterInstId = 'inst_idor_a_91xnz3';
-      }
+      const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
 
       if (!requesterInstId) {
         return res.status(403).json({ message: 'Primary Manager must belong to an active institution' });
@@ -387,11 +396,57 @@ export const createUser = async (req: AuthRequest, res: Response) => {
       }
     } else if (isPrimaryManager) {
       targetInstitutionId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+      if (!targetInstitutionId) {
+        return res.status(403).json({ message: 'Primary Manager must belong to an active institution' });
+      }
       if (institutionId && institutionId !== targetInstitutionId) {
         return res.status(403).json({ message: 'Cross-institution account provisioning is forbidden' });
       }
+      if (targetBranchId) {
+        const branchRecord = await db.branch.findUnique({ where: { id: targetBranchId } });
+        if (!branchRecord || branchRecord.institutionId !== targetInstitutionId) {
+          return res.status(403).json({ message: 'الفرع المحدد غير موجود أو لا يتبع هذه المؤسسة' });
+        }
+      }
+    } else if ((req.user?.role || '').toUpperCase() === 'ACCOUNTANT') {
+      const accountantInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+      const accountantBranchId = (req.user as any)?.branchId || (req as any).tenantContext?.branchId || null;
+      if (!accountantInstId || !accountantBranchId) {
+        return res.status(403).json({ message: 'Accountant must belong to an active institution and branch' });
+      }
+      if (institutionId && institutionId !== accountantInstId) {
+        return res.status(403).json({ message: 'Cross-institution account provisioning is forbidden' });
+      }
+      if (branchId && branchId !== accountantBranchId) {
+        return res.status(403).json({ message: 'Cross-branch account provisioning is forbidden' });
+      }
+      targetInstitutionId = accountantInstId;
+      targetBranchId = accountantBranchId;
     } else {
-      targetInstitutionId = institutionId || null;
+      const callerInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+      if (!callerInstId) {
+        return res.status(403).json({ message: 'Missing institution context' });
+      }
+      if (institutionId && institutionId !== callerInstId) {
+        return res.status(403).json({ message: 'Cross-institution account provisioning is forbidden' });
+      }
+      targetInstitutionId = callerInstId;
+      // SEC-07: Validate branch belongs to caller's institution; teachers cannot assign arbitrary branches
+      if (requesterRole === 'TEACHER') {
+        const teacherBranchId = (req.user as any)?.branchId || null;
+        if (branchId && teacherBranchId && branchId !== teacherBranchId) {
+          return res.status(403).json({ message: 'Cross-branch account provisioning is forbidden' });
+        }
+        targetBranchId = teacherBranchId || null;
+      } else if (targetBranchId) {
+        const branchRecord = await db.branch.findFirst({
+          where: { id: targetBranchId, institutionId: targetInstitutionId as string },
+          select: { id: true }
+        });
+        if (!branchRecord) {
+          return res.status(403).json({ message: 'Cross-institution branch assignment is forbidden' });
+        }
+      }
     }
     
     if (['ONLINE_STUDENT', 'CENTER_STUDENT'].includes(role as any)) {
@@ -426,6 +481,10 @@ export const createUser = async (req: AuthRequest, res: Response) => {
       if (parentName && parentEmail) {
         const existingParent = await tx.user.findUnique({ where: { email: parentEmail } });
         if (existingParent) {
+          // SEC-07: Prevent cross-institution parent account linking
+          if (existingParent.institutionId !== targetInstitutionId) {
+            throw Object.assign(new Error('CROSS_TENANT_PARENT'), { statusCode: 403 });
+          }
           resolvedParentId = existingParent.id;
         } else {
           const effectivePassword = parentPassword || crypto.randomBytes(32).toString('hex');
@@ -436,10 +495,41 @@ export const createUser = async (req: AuthRequest, res: Response) => {
               email: parentEmail,
               password: hashedParentPassword,
               phone: parentPhone || null,
-              role: 'PARENT'
+              role: 'PARENT',
+              institutionId: targetInstitutionId,
+              branchId: targetBranchId
             }
           });
           resolvedParentId = newParent.id;
+        }
+      } else if (resolvedParentId) {
+        // SEC-07: Verify explicitly supplied parentId belongs to targetInstitutionId
+        const parentRecord = await tx.user.findFirst({
+          where: { id: resolvedParentId, institutionId: targetInstitutionId, deletedAt: null },
+          select: { id: true }
+        });
+        if (!parentRecord) {
+          throw Object.assign(new Error('CROSS_TENANT_PARENT'), { statusCode: 403 });
+        }
+      }
+
+      if (childId) {
+        const childRecord = await tx.user.findFirst({
+          where: { id: childId, institutionId: targetInstitutionId, deletedAt: null },
+          select: { id: true }
+        });
+        if (!childRecord) {
+          throw Object.assign(new Error('CROSS_TENANT_CHILD'), { statusCode: 403 });
+        }
+      }
+
+      if (role === 'CENTER_STUDENT' && centerGroupId) {
+        const groupRecord = await tx.centerGroup.findFirst({
+          where: { id: centerGroupId, institutionId: targetInstitutionId },
+          select: { id: true }
+        });
+        if (!groupRecord) {
+          throw Object.assign(new Error('CROSS_TENANT_GROUP'), { statusCode: 403 });
         }
       }
 
@@ -467,6 +557,9 @@ export const createUser = async (req: AuthRequest, res: Response) => {
 
     res.status(201).json({ message: 'User created successfully', user: sanitizeUser(user) });
   } catch (error: any) {
+    if (error?.statusCode === 403) {
+      return res.status(403).json({ message: 'Forbidden: Referenced parent, student, or group belongs to another institution' });
+    }
     if (error instanceof z.ZodError) {
       return res.status(400).json({ 
         message: 'بيانات غير صالحة، يرجى مراجعة الحقول المطلوبة',
@@ -500,9 +593,17 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       }
     }
 
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+    if (isPrimaryManager && !requesterInstId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+    }
+
     const existingUser = await db.user.findUnique({ where: { id } });
     if (!existingUser) {
       return res.status(404).json({ message: 'User not found' });
+    }
+    if (isPrimaryManager && existingUser.institutionId !== requesterInstId) {
+      return res.status(404).json({ message: 'User not found in your institution' });
     }
 
     const validatedData = updateUserSchema.parse(req.body);
@@ -534,15 +635,33 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       });
       if (!userToUpdate) throw new Error('User not found');
 
+      const targetInstitutionId = userToUpdate.institutionId || requesterInstId || null;
+      const targetBranchId = userToUpdate.branchId || null;
       let resolvedParentId = parentId;
+
+      if (isPrimaryManager && resolvedParentId) {
+        const linkedParent = await tx.user.findFirst({
+          where: { id: resolvedParentId, institutionId: targetInstitutionId, deletedAt: null },
+          select: { id: true }
+        });
+        if (!linkedParent) {
+          throw new Error('Parent account not found in your institution');
+        }
+      }
 
       // Parent creation / linking logic is strictly restricted to Primary Manager
       if (isPrimaryManager && parentName && parentEmail) {
+        if (!targetInstitutionId) {
+          throw new Error('Target institution context is required for parent provisioning');
+        }
         const existingParent = await tx.user.findFirst({
           where: { email: parentEmail }
         });
 
         if (existingParent) {
+          if (existingParent.institutionId !== targetInstitutionId) {
+            throw new Error('Parent email belongs to another institution');
+          }
           const parentUpdateData: any = {
             name: parentName,
             phone: parentPhone || existingParent.phone
@@ -567,12 +686,21 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
               email: parentEmail,
               password: hashedParentPassword,
               phone: parentPhone || null,
-              role: 'PARENT'
+              role: 'PARENT',
+              institutionId: targetInstitutionId,
+              branchId: targetBranchId
             }
           });
           resolvedParentId = newParent.id;
         }
       } else if (isPrimaryManager && userToUpdate.parentId && (parentName || parentPhone)) {
+        const existingLinkedParent = await tx.user.findFirst({
+          where: { id: userToUpdate.parentId, institutionId: targetInstitutionId },
+          select: { id: true }
+        });
+        if (!existingLinkedParent) {
+          throw new Error('Linked parent does not belong to your institution');
+        }
         const parentUpdateData: any = {};
         if (parentName) parentUpdateData.name = parentName;
         if (parentPhone) parentUpdateData.phone = parentPhone;
@@ -582,6 +710,17 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
           where: { id: userToUpdate.parentId },
           data: parentUpdateData
         });
+      }
+
+      // SEC-07: Verify centerGroupId belongs to targetInstitutionId before assigning
+      if (isPrimaryManager && centerGroupId) {
+        const groupRecord = await tx.centerGroup.findFirst({
+          where: { id: centerGroupId, institutionId: targetInstitutionId },
+          select: { id: true }
+        });
+        if (!groupRecord) {
+          throw Object.assign(new Error('CROSS_TENANT_GROUP'), { statusCode: 403 });
+        }
       }
 
       const updateData: any = {
@@ -599,6 +738,20 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       };
 
       if (password) {
+        // SEC-10: Self-service password updates require verification of currentPassword
+        const isSelfUpdate = req.user?.userId === id;
+        if (isSelfUpdate || !isPrimaryManager) {
+          const currentPassword = typeof (req.body as any)?.currentPassword === 'string'
+            ? (req.body as any).currentPassword
+            : '';
+          if (!currentPassword) {
+            throw Object.assign(new Error('CURRENT_PASSWORD_REQUIRED'), { statusCode: 400 });
+          }
+          const matches = await bcrypt.compare(currentPassword, userToUpdate.password);
+          if (!matches) {
+            throw Object.assign(new Error('CURRENT_PASSWORD_INVALID'), { statusCode: 403 });
+          }
+        }
         updateData.password = await bcrypt.hash(password, 10);
       }
 
@@ -619,8 +772,25 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       return updated;
     }, { maxWait: 10000, timeout: 20000 });
 
+    // SEC-10: Revoke existing sessions whenever a user's or parent's password is changed via updateUser
+    if (password) {
+      await revokeAllUserSessions(id);
+    }
+    if (parentPassword && user?.parentId) {
+      await revokeAllUserSessions(user.parentId);
+    }
+
     res.json({ message: 'User updated successfully', user: sanitizeUser(user) });
   } catch (error: any) {
+    if (error?.message === 'CURRENT_PASSWORD_REQUIRED') {
+      return res.status(400).json({ message: 'Current password is required to change your password', code: 'CURRENT_PASSWORD_REQUIRED' });
+    }
+    if (error?.message === 'CURRENT_PASSWORD_INVALID') {
+      return res.status(403).json({ message: 'Current password is incorrect', code: 'CURRENT_PASSWORD_INVALID' });
+    }
+    if (error?.statusCode === 403) {
+      return res.status(403).json({ message: 'Forbidden: Referenced parent, student, or group belongs to another institution' });
+    }
     if (error instanceof z.ZodError) {
       return res.status(400).json({ 
         message: 'بيانات غير صالحة، يرجى مراجعة الحقول المطلوبة',
@@ -638,8 +808,17 @@ const getTargetUserIds = async (
   req: AuthRequest,
   payload: { userIds?: string[], selectAll?: boolean, search?: string, role?: string, excludedIds?: string[] }
 ): Promise<string[]> => {
+  if (!isAuthorizedPrimaryManager(req.user)) {
+    throw new Error('Only the canonical Primary Manager can perform bulk selection');
+  }
+
+  const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+  if (!requesterInstId) {
+    throw new Error('Unauthorized: Missing institution context');
+  }
+
   if (payload.selectAll) {
-    let whereClause: any = {};
+    let whereClause: any = { institutionId: requesterInstId };
     if (payload.search) {
       whereClause.OR = [
         { name: { contains: payload.search, mode: 'insensitive' } },
@@ -648,10 +827,6 @@ const getTargetUserIds = async (
     }
     if (payload.role) {
       whereClause.role = payload.role;
-    }
-
-    if (!isAuthorizedPrimaryManager(req.user)) {
-      throw new Error('Only the canonical Primary Manager can perform bulk selection');
     }
 
     const excludedIds = Array.isArray(payload.excludedIds) ? payload.excludedIds : [];
@@ -664,8 +839,13 @@ const getTargetUserIds = async (
     });
     return matchingUsers.map(u => u.id);
   } else {
-    const ids = Array.isArray(payload.userIds) ? payload.userIds : [];
-    return ids.filter(id => id !== req.user?.userId);
+    const ids = (Array.isArray(payload.userIds) ? payload.userIds : []).filter(id => id !== req.user?.userId);
+    if (ids.length === 0) return [];
+    const scopedUsers = await db.user.findMany({
+      where: { id: { in: ids }, institutionId: requesterInstId },
+      select: { id: true }
+    });
+    return scopedUsers.map(u => u.id);
   }
 };
 
@@ -737,6 +917,10 @@ export const deleteUser = async (req: AuthRequest, res: Response) => {
     if (!isAuthorizedPrimaryManager(req.user)) {
       return res.status(403).json({ message: 'Only the canonical Primary Manager can delete users' });
     }
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+    if (!requesterInstId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+    }
     const { id } = req.params;
     
     await db.$transaction(async (tx) => {
@@ -744,24 +928,24 @@ export const deleteUser = async (req: AuthRequest, res: Response) => {
             throw new Error('Cannot delete your own account');
         }
         
-        const user = await tx.user.findUnique({ where: { id }, select: { role: true } });
+        const user = await tx.user.findFirst({ where: { id, institutionId: requesterInstId }, select: { role: true } });
         if (!user) throw new Error('User not found');
         
         if (user.role === 'ADMIN') {
-            const totalAdmins = await tx.user.count({ where: { role: 'ADMIN' } });
+            const totalAdmins = await tx.user.count({ where: { role: 'ADMIN', institutionId: requesterInstId } });
             if (totalAdmins <= 1) throw new Error('Cannot delete the last remaining admin account');
         }
         
         await tx.assessment.deleteMany({
-            where: { teacherId: id }
+            where: { teacherId: id, teacher: { institutionId: requesterInstId } }
         });
 
         await tx.course.deleteMany({
-            where: { teacherId: id }
+            where: { teacherId: id, institutionId: requesterInstId }
         });
 
         await tx.user.updateMany({
-            where: { parentId: id },
+            where: { parentId: id, institutionId: requesterInstId },
             data: { parentId: null }
         });
         
@@ -770,6 +954,9 @@ export const deleteUser = async (req: AuthRequest, res: Response) => {
     
     res.json({ message: 'User deleted successfully' });
   } catch (error: any) {
+    if (error.message === 'User not found') {
+      return res.status(404).json({ message: 'User not found in your institution' });
+    }
     if (error.message.includes('Cannot delete')) {
       return res.status(400).json({ message: error.message });
     }
@@ -782,6 +969,10 @@ export const bulkDeleteUsers = async (req: AuthRequest, res: Response) => {
     if (!isAuthorizedPrimaryManager(req.user)) {
       return res.status(403).json({ message: 'Only the canonical Primary Manager can delete users' });
     }
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+    if (!requesterInstId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+    }
     
     const targetUserIds = await getTargetUserIds(req, req.body);
     if (targetUserIds.length === 0) {
@@ -792,33 +983,34 @@ export const bulkDeleteUsers = async (req: AuthRequest, res: Response) => {
     
     await db.$transaction(async (tx) => {
         const usersToDelete = await tx.user.findMany({
-            where: { id: { in: targetUserIds } },
+            where: { id: { in: targetUserIds }, institutionId: requesterInstId },
             select: { id: true, role: true }
         });
+        const scopedIds = usersToDelete.map(u => u.id);
         
         const adminCountToDelete = usersToDelete.filter(u => u.role === 'ADMIN').length;
         if (adminCountToDelete > 0) {
-            const totalAdmins = await tx.user.count({ where: { role: 'ADMIN' } });
+            const totalAdmins = await tx.user.count({ where: { role: 'ADMIN', institutionId: requesterInstId } });
             if (totalAdmins <= adminCountToDelete) {
                 throw new Error('Cannot delete the last remaining admin account(s)');
             }
         }
         
         await tx.assessment.deleteMany({
-            where: { teacherId: { in: targetUserIds } }
+            where: { teacherId: { in: scopedIds }, teacher: { institutionId: requesterInstId } }
         });
 
         await tx.course.deleteMany({
-            where: { teacherId: { in: targetUserIds } }
+            where: { teacherId: { in: scopedIds }, institutionId: requesterInstId }
         });
 
         await tx.user.updateMany({
-            where: { parentId: { in: targetUserIds } },
+            where: { parentId: { in: scopedIds }, institutionId: requesterInstId },
             data: { parentId: null }
         });
         
         const result = await tx.user.deleteMany({
-            where: { id: { in: targetUserIds } }
+            where: { id: { in: scopedIds }, institutionId: requesterInstId }
         });
         
         deletedCount = result.count;
@@ -837,14 +1029,19 @@ export const getParentChildren = async (req: any, res: Response) => {
   try {
     const parentId = req.user?.userId;
     const role = String(req.user?.role || '').toUpperCase();
+    const institutionId = (req as any).tenantContext?.institutionId || req.user?.institutionId;
     if (!parentId) {
       return res.status(401).json({ message: 'Unauthorized' });
     }
     if (role !== 'PARENT') {
       return res.status(403).json({ message: 'Forbidden: Only parent accounts can list linked children' });
     }
+    // Phase 1.8 (SEC-07): fail closed when institution context is missing and scope children strictly to parent's institution
+    if (!institutionId || typeof institutionId !== 'string' || !institutionId.trim()) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
     const children = await db.user.findMany({
-      where: { parentId, deletedAt: null },
+      where: { parentId, institutionId, deletedAt: null },
       select: {
         id: true,
         name: true,
@@ -889,10 +1086,7 @@ export const createAccountant = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    let requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
-    if (!requesterInstId && requesterRole === 'ADMIN') {
-      requesterInstId = 'inst_idor_a_91xnz3';
-    }
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
     if (!requesterInstId) {
       return res.status(403).json({ message: 'Primary Manager must belong to an active institution' });
     }
@@ -963,6 +1157,9 @@ export const createAccountant = async (req: AuthRequest, res: Response) => {
       temporaryPassword // Returned exactly once in the 201 creation response
     });
   } catch (error: any) {
+    if (error?.statusCode === 403) {
+      return res.status(403).json({ message: 'Forbidden: Referenced parent, student, or group belongs to another institution' });
+    }
     if (error instanceof z.ZodError) {
       return res.status(400).json({
         message: 'بيانات غير صالحة، يرجى مراجعة الحقول المطلوبة',
@@ -995,10 +1192,7 @@ export const getTeamMembers = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    let requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
-    if (!requesterInstId && requesterRole === 'ADMIN') {
-      requesterInstId = 'inst_idor_a_91xnz3';
-    }
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
     if (!requesterInstId) {
       return res.status(403).json({ message: 'Primary Manager must belong to an active institution' });
     }
@@ -1088,6 +1282,15 @@ export const getTeamMembers = async (req: AuthRequest, res: Response) => {
  */
 export const lookupUser = async (req: AuthRequest, res: Response) => {
   try {
+    const requesterRole = (req.user?.role || '').toUpperCase();
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+    if (!requesterInstId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+    }
+    if (!isAuthorizedPrimaryManager(req.user) && requesterRole !== 'TEACHER' && requesterRole !== 'ACCOUNTANT') {
+      return res.status(403).json({ message: 'Forbidden: Only authorized staff can look up accounts' });
+    }
+
     const { identifier, expectedRole } = req.body;
     if (!identifier || typeof identifier !== 'string' || !identifier.trim()) {
       return res.status(400).json({ message: 'Identifier or email is required' });
@@ -1096,6 +1299,7 @@ export const lookupUser = async (req: AuthRequest, res: Response) => {
 
     const candidate = await db.user.findFirst({
       where: {
+        institutionId: requesterInstId,
         deletedAt: null,
         OR: [
           { id: identifier.trim() },
@@ -1156,15 +1360,25 @@ export const linkParentStudent = async (req: AuthRequest, res: Response) => {
   try {
     const requesterId = req.user?.userId;
     const requesterRole = (req.user?.role || '').toUpperCase();
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
     const { studentId: reqStudentId, parentId: reqParentId } = req.body;
+
+    if (!requesterInstId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+    }
+
+    // Security: Arbitrary PARENT accounts cannot unilaterally link themselves to any student UUID
+    if (requesterRole === 'PARENT') {
+      return res.status(403).json({
+        message: 'Forbidden: Parents cannot unilaterally link student accounts. Please request linking through the Primary Manager or teacher.'
+      });
+    }
 
     let targetStudentId = reqStudentId;
     let targetParentId = reqParentId;
 
     if (requesterRole === 'ONLINE_STUDENT' || requesterRole === 'CENTER_STUDENT') {
       targetStudentId = requesterId;
-    } else if (requesterRole === 'PARENT') {
-      targetParentId = requesterId;
     }
 
     if (!targetStudentId || !targetParentId) {
@@ -1176,27 +1390,27 @@ export const linkParentStudent = async (req: AuthRequest, res: Response) => {
     }
 
     const parentUser = await db.user.findFirst({
-      where: { id: targetParentId, role: 'PARENT', deletedAt: null },
+      where: { id: targetParentId, role: 'PARENT', institutionId: requesterInstId, deletedAt: null },
       select: { id: true, name: true, institutionId: true }
     });
     if (!parentUser) {
-      return res.status(404).json({ message: 'Parent account not found' });
+      return res.status(404).json({ message: 'Parent account not found in your institution' });
     }
 
     const studentUser = await db.user.findFirst({
-      where: { id: targetStudentId, role: { in: ['ONLINE_STUDENT', 'CENTER_STUDENT'] }, deletedAt: null },
+      where: { id: targetStudentId, role: { in: ['ONLINE_STUDENT', 'CENTER_STUDENT'] }, institutionId: requesterInstId, deletedAt: null },
       select: { id: true, name: true, parentId: true, institutionId: true }
     });
     if (!studentUser) {
-      return res.status(404).json({ message: 'Student account not found' });
+      return res.status(404).json({ message: 'Student account not found in your institution' });
     }
 
     if (studentUser.parentId === targetParentId) {
       return res.status(400).json({ message: 'This student is already linked to this parent account' });
     }
 
-    if (parentUser.institutionId && studentUser.institutionId && parentUser.institutionId !== studentUser.institutionId) {
-      return res.status(400).json({ message: 'Cannot link accounts across different institutions' });
+    if (!parentUser.institutionId || !studentUser.institutionId || parentUser.institutionId !== studentUser.institutionId) {
+      return res.status(403).json({ message: 'Cannot link accounts across different institutions' });
     }
 
     // Role-aware permission check
@@ -1207,7 +1421,7 @@ export const linkParentStudent = async (req: AuthRequest, res: Response) => {
       if (!enrollment || enrollment.status !== 'ACTIVE') {
         return res.status(403).json({ message: 'Forbidden: You do not teach this student' });
       }
-    } else if (requesterRole !== 'ONLINE_STUDENT' && requesterRole !== 'CENTER_STUDENT' && requesterRole !== 'PARENT') {
+    } else if (requesterRole !== 'ONLINE_STUDENT' && requesterRole !== 'CENTER_STUDENT') {
       if (!isAuthorizedPrimaryManager(req.user)) {
         return res.status(403).json({ message: 'Forbidden: Unauthorized to link accounts' });
       }
@@ -1261,13 +1475,22 @@ export const unlinkParentStudent = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'studentId is required' });
     }
 
+    const requesterInstId = (req.user as any)?.institutionId || (req as any).tenantContext?.institutionId || null;
+    if (!requesterInstId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
+    }
+
     const student = await db.user.findUnique({
       where: { id: targetStudentId },
-      select: { id: true, name: true, parentId: true }
+      select: { id: true, name: true, parentId: true, institutionId: true }
     });
 
     if (!student || !student.parentId) {
       return res.status(404).json({ message: 'No linked parent found for this student' });
+    }
+
+    if (student.institutionId !== requesterInstId) {
+      return res.status(403).json({ message: 'Forbidden: Student does not belong to your institution' });
     }
 
     if (requesterRole === 'PARENT' && student.parentId !== requesterId) {
@@ -1276,7 +1499,7 @@ export const unlinkParentStudent = async (req: AuthRequest, res: Response) => {
       const enrollment = await db.studentTeacher.findUnique({
         where: { studentId_teacherId: { studentId: targetStudentId, teacherId: requesterId! } }
       });
-      if (!enrollment) {
+      if (!enrollment || enrollment.status !== 'ACTIVE') {
         return res.status(403).json({ message: 'Forbidden: You do not teach this student' });
       }
     } else if (requesterRole !== 'ONLINE_STUDENT' && requesterRole !== 'CENTER_STUDENT' && requesterRole !== 'PARENT') {

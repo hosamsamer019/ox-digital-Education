@@ -3,32 +3,85 @@ import { db } from '../../../../packages/database/src/index.js';
 import { AuthRequest } from '../middlewares/auth.middleware.js';
 import { getStudentAcademicAssessment, calculateAcademicAssessment } from '../services/academicAssessment.service.js';
 
+// SEC-01: Authoritative institution resolution — never trusts client-supplied tenant headers/params
+const resolveAuthoritativeInstitutionId = (req: AuthRequest): string | null => {
+  const inst = req.tenantContext?.institutionId || req.user?.institutionId;
+  return typeof inst === 'string' && inst.trim().length > 0 ? inst.trim() : null;
+};
+
+// SEC-01: Explicit safe user field projection — excludes password hash and all sensitive auth fields
+const SAFE_USER_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  role: true,
+  phone: true,
+  profilePictureUrl: true,
+  gradeLevel: true,
+  institutionId: true,
+  branchId: true,
+  parentId: true,
+  centerGroupId: true,
+  isPrimaryManager: true,
+  financialAccessStatus: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
+// SEC-01: Safe exam & homework projections — NEVER expose unsanitized `questions` answer keys to students/parents
+const SAFE_EXAM_SELECT = {
+  id: true,
+  title: true,
+  courseId: true,
+  duration: true,
+  totalPoints: true,
+  createdAt: true,
+  course: { select: { id: true, title: true, institutionId: true } },
+} as const;
+
+const SAFE_HOMEWORK_SELECT = {
+  id: true,
+  title: true,
+  courseId: true,
+  deadline: true,
+  createdAt: true,
+  course: { select: { id: true, title: true, institutionId: true } },
+} as const;
+
 export const getAdminAnalytics = async (req: AuthRequest, res: Response) => {
   try {
     const requesterRole = (req.user?.role || '').toUpperCase();
-    if (requesterRole !== 'ADMIN') {
+    if (requesterRole !== 'ADMIN' || req.user?.isPrimaryManager !== true) {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
-    const totalUsers = await db.user.count();
-    const studentsCount = await db.user.count({ where: { role: { in: ['ONLINE_STUDENT', 'CENTER_STUDENT'] } } });
-    const teachersCount = await db.user.count({ where: { role: 'TEACHER' } });
-    const parentsCount = await db.user.count({ where: { role: 'PARENT' } });
-    const adminsCount = await db.user.count({ where: { role: 'ADMIN' } });
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    const activeUserScope = { institutionId, deletedAt: null };
+
+    const totalUsers = await db.user.count({ where: activeUserScope });
+    const studentsCount = await db.user.count({ where: { ...activeUserScope, role: { in: ['ONLINE_STUDENT', 'CENTER_STUDENT'] } } });
+    const teachersCount = await db.user.count({ where: { ...activeUserScope, role: 'TEACHER' } });
+    const parentsCount = await db.user.count({ where: { ...activeUserScope, role: 'PARENT' } });
+    const adminsCount = await db.user.count({ where: { ...activeUserScope, role: 'ADMIN' } });
 
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const activeUsers = await db.user.count({ where: { updatedAt: { gte: thirtyDaysAgo } } });
+    const activeUsers = await db.user.count({ where: { ...activeUserScope, updatedAt: { gte: thirtyDaysAgo } } });
 
-    const totalCourses = await db.course.count();
-    const totalVideos = await db.lesson.count();
-    const totalExams = await db.exam.count();
-    const totalHomeworks = await db.homework.count();
-    const totalEnrollments = await db.courseEnrollment.count();
+    const totalCourses = await db.course.count({ where: { institutionId } });
+    const totalVideos = await db.lesson.count({ where: { course: { institutionId } } });
+    const totalExams = await db.exam.count({ where: { course: { institutionId } } });
+    const totalHomeworks = await db.homework.count({ where: { course: { institutionId } } });
+    const totalEnrollments = await db.courseEnrollment.count({ where: { course: { institutionId } } });
 
-    const totalSubmissions = await db.submission.count();
+    const totalSubmissions = await db.submission.count({ where: { homework: { course: { institutionId } } } });
     const examAttempts = await db.examAttempt.findMany({
       where: {
+        exam: { course: { institutionId } },
         OR: [
           { status: 'GRADED', isGraded: true },
           { status: 'STARTED', isGraded: false, submittedAt: null, score: { gt: 0 } }
@@ -67,6 +120,7 @@ export const getAdminAnalytics = async (req: AuthRequest, res: Response) => {
 
     const atRiskStudents = await db.user.count({
       where: {
+        ...activeUserScope,
         role: { in: ['ONLINE_STUDENT', 'CENTER_STUDENT'] },
         examAttempts: {
           some: {
@@ -80,7 +134,16 @@ export const getAdminAnalytics = async (req: AuthRequest, res: Response) => {
       }
     });
 
-    const successfulPayments = await db.payment.findMany({ where: { status: 'COMPLETED' }, select: { amount: true, date: true } });
+    const successfulPayments = await db.payment.findMany({
+      where: {
+        status: 'COMPLETED',
+        OR: [
+          { institutionId },
+          { institutionId: null, user: { institutionId } },
+        ],
+      },
+      select: { amount: true, date: true }
+    });
     const totalRevenue = successfulPayments.reduce((sum, p) => sum + p.amount, 0);
 
     const now = new Date();
@@ -95,19 +158,21 @@ export const getAdminAnalytics = async (req: AuthRequest, res: Response) => {
 
     const roleDistribution = await db.user.groupBy({
       by: ['role'],
+      where: activeUserScope,
       _count: true
     });
 
     const startOfCurrentMonth = new Date(currentYear, currentMonth, 1);
     const startOfLastMonth = new Date(currentYear, currentMonth - 1, 1);
-    const usersThisMonth = await db.user.count({ where: { createdAt: { gte: startOfCurrentMonth } } });
-    const usersLastMonth = await db.user.count({ where: { createdAt: { gte: startOfLastMonth, lt: startOfCurrentMonth } } });
+    const usersThisMonth = await db.user.count({ where: { ...activeUserScope, createdAt: { gte: startOfCurrentMonth } } });
+    const usersLastMonth = await db.user.count({ where: { ...activeUserScope, createdAt: { gte: startOfLastMonth, lt: startOfCurrentMonth } } });
     const enrollmentData = [
       { month: 'الشهر الماضي', students: usersLastMonth },
       { month: 'الشهر الحالي', students: usersThisMonth }
     ];
 
     const courses = await db.course.findMany({
+      where: { institutionId },
       include: { exams: { include: { attempts: true } } },
       take: 5
     });
@@ -158,18 +223,30 @@ export const getParentAnalytics = async (req: AuthRequest, res: Response) => {
     const parentId = req.user?.userId;
     if (!parentId) return res.status(401).json({ message: 'Unauthorized' });
 
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
     const children = await db.user.findMany({
-      where: { parentId },
-      include: {
-        examAttempts: { include: { exam: true } },
-        submissions: { include: { homework: true } },
+      where: { parentId, institutionId, deletedAt: null },
+      select: {
+        ...SAFE_USER_SELECT,
+        examAttempts: {
+          where: { exam: { course: { institutionId } } },
+          include: { exam: { select: SAFE_EXAM_SELECT } }
+        },
+        submissions: {
+          where: { homework: { course: { institutionId } } },
+          include: { homework: { select: SAFE_HOMEWORK_SELECT } }
+        },
         attendances: true
       }
     });
 
     res.json({ children });
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching parent analytics', error: error.message });
+    res.status(500).json({ message: 'Error fetching parent analytics' });
   }
 };
 
@@ -180,15 +257,23 @@ export const getParentChildOverview = async (req: AuthRequest, res: Response) =>
 
     if (!parentId) return res.status(401).json({ message: 'Unauthorized' });
 
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
     const child = await db.user.findFirst({
-      where: { id: childId, parentId },
-      include: {
+      where: { id: childId, parentId, institutionId, deletedAt: null },
+      select: {
+        ...SAFE_USER_SELECT,
         examAttempts: { 
-          include: { exam: true },
+          where: { exam: { course: { institutionId } } },
+          include: { exam: { select: SAFE_EXAM_SELECT } },
           orderBy: { createdAt: 'desc' }
         },
         submissions: { 
-          include: { homework: true },
+          where: { homework: { course: { institutionId } } },
+          include: { homework: { select: SAFE_HOMEWORK_SELECT } },
           orderBy: { createdAt: 'desc' }
         },
         attendances: true
@@ -292,12 +377,27 @@ export const getTeacherAnalytics = async (req: AuthRequest, res: Response) => {
     const requesterId = req.user?.userId;
     const role = (req.user?.role || '').toUpperCase();
 
-    if (role !== 'ADMIN' && requesterId !== teacherId) {
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    const isAuthorizedAdmin = role === 'ADMIN' && req.user?.isPrimaryManager === true;
+    if (!isAuthorizedAdmin && requesterId !== teacherId) {
       return res.status(403).json({ message: 'Forbidden' });
+    }
+
+    // SEC-01: Verify target teacher belongs to caller's institution
+    const targetTeacher = await db.user.findFirst({
+      where: { id: teacherId, institutionId, deletedAt: null },
+      select: { id: true }
+    });
+    if (!targetTeacher) {
+      return res.status(404).json({ message: 'Teacher not found' });
     }
     
     const courses = await db.course.findMany({
-      where: { teacherId },
+      where: { teacherId, institutionId },
       include: {
         enrollments: { select: { studentId: true } },
         exams: {
@@ -380,9 +480,14 @@ export const getStudentOverview = async (req: AuthRequest, res: Response) => {
     const studentId = req.user?.userId;
     if (!studentId) return res.status(401).json({ message: 'Unauthorized' });
 
-    // Calculate real GPA based on average of Exam Attempts and Homework Submissions
-    const exams = await db.examAttempt.findMany({ where: { studentId } });
-    const homeworks = await db.submission.findMany({ where: { studentId } });
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    // Calculate real GPA based on average of Exam Attempts and Homework Submissions (scoped to institution)
+    const exams = await db.examAttempt.findMany({ where: { studentId, exam: { course: { institutionId } } } });
+    const homeworks = await db.submission.findMany({ where: { studentId, homework: { course: { institutionId } } } });
 
     let totalScore = 0;
     exams.forEach(e => totalScore += e.score);
@@ -393,7 +498,7 @@ export const getStudentOverview = async (req: AuthRequest, res: Response) => {
     const gpa = Number((average100 / 25).toFixed(1)); 
 
     // Attendance Rate
-    const attendances = await db.attendance.findMany({ where: { studentId } });
+    const attendances = await db.attendance.findMany({ where: { studentId, student: { institutionId } } });
     const presentCount = attendances.filter(a => a.status === 'PRESENT' || a.status === 'LATE').length;
     const attendanceRate = attendances.length > 0 ? Math.round((presentCount / attendances.length) * 100) : 0;
 
@@ -402,7 +507,8 @@ export const getStudentOverview = async (req: AuthRequest, res: Response) => {
     const academic = await getStudentAcademicAssessment(studentId, {
       startDate: startDate || null,
       endDate: endDate || null,
-      assessmentPeriod: term || null
+      assessmentPeriod: term || null,
+      institutionId
     });
 
     res.json({
@@ -414,7 +520,7 @@ export const getStudentOverview = async (req: AuthRequest, res: Response) => {
       academic
     });
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching student overview', error: error.message });
+    res.status(500).json({ message: 'Error fetching student overview' });
   }
 };
 
@@ -423,9 +529,14 @@ export const getStudentCharts = async (req: AuthRequest, res: Response) => {
     const studentId = req.user?.userId;
     if (!studentId) return res.status(401).json({ message: 'Unauthorized' });
 
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
     const exams = await db.examAttempt.findMany({
-      where: { studentId },
-      include: { exam: { include: { course: true } } },
+      where: { studentId, exam: { course: { institutionId } } },
+      include: { exam: { select: SAFE_EXAM_SELECT } },
       orderBy: { createdAt: 'asc' }
     });
 
@@ -465,16 +576,21 @@ export const getStudentRecent = async (req: AuthRequest, res: Response) => {
     const studentId = req.user?.userId;
     if (!studentId) return res.status(401).json({ message: 'Unauthorized' });
 
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
     const exams = await db.examAttempt.findMany({
-      where: { studentId },
-      include: { exam: true },
+      where: { studentId, exam: { course: { institutionId } } },
+      include: { exam: { select: SAFE_EXAM_SELECT } },
       orderBy: { createdAt: 'desc' },
       take: 5
     });
 
     const homeworks = await db.submission.findMany({
-      where: { studentId },
-      include: { homework: true },
+      where: { studentId, homework: { course: { institutionId } } },
+      include: { homework: { select: SAFE_HOMEWORK_SELECT } },
       orderBy: { createdAt: 'desc' },
       take: 5
     });
@@ -520,14 +636,38 @@ export const getStudentReport = async (req: AuthRequest, res: Response) => {
 
     if (!requesterId) return res.status(401).json({ message: 'Unauthorized' });
 
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
     let isAuthorized = false;
-    if (requesterRole === 'ADMIN' || requesterRole === 'TEACHER') {
+    if (requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true) {
       isAuthorized = true;
+    } else if (requesterRole === 'TEACHER') {
+      const teacherStudent = await db.user.findFirst({
+        where: {
+          id: studentId,
+          institutionId,
+          deletedAt: null,
+          OR: [
+            { enrollments: { some: { course: { teacherId: requesterId, institutionId } } } },
+            { studentTeacherLinks: { some: { teacherId: requesterId } } }
+          ]
+        },
+        select: { id: true }
+      });
+      if (teacherStudent) {
+        isAuthorized = true;
+      }
     } else if (requesterId === studentId) {
       isAuthorized = true;
     } else if (requesterRole === 'PARENT') {
-      const parent = await db.user.findFirst({ where: { id: studentId, parentId: requesterId } });
-      if (parent) {
+      const child = await db.user.findFirst({
+        where: { id: studentId, parentId: requesterId, institutionId, deletedAt: null },
+        select: { id: true }
+      });
+      if (child) {
         isAuthorized = true;
       }
     }
@@ -536,13 +676,24 @@ export const getStudentReport = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Forbidden: Unauthorized access to student report' });
     }
 
-    const student = await db.user.findUnique({
-      where: { id: studentId },
-      include: {
-        examAttempts: { include: { exam: { include: { course: true } } } },
-        submissions: { include: { homework: { include: { course: true } } } },
+    const student = await db.user.findFirst({
+      where: { id: studentId, institutionId, deletedAt: null },
+      select: {
+        ...SAFE_USER_SELECT,
+        // SEC-01: Use safe exam & homework projections — NEVER leak unsanitized questions/answer keys
+        examAttempts: {
+          where: { exam: { course: { institutionId } } },
+          include: { exam: { select: SAFE_EXAM_SELECT } }
+        },
+        submissions: {
+          where: { homework: { course: { institutionId } } },
+          include: { homework: { select: SAFE_HOMEWORK_SELECT } }
+        },
         attendances: true,
-        videoProgress: { include: { lesson: { include: { course: true } } } }
+        videoProgress: {
+          where: { lesson: { course: { institutionId } } },
+          include: { lesson: { select: { id: true, title: true, courseId: true, course: { select: { id: true, title: true } } } } }
+        }
       }
     });
 
@@ -550,37 +701,51 @@ export const getStudentReport = async (req: AuthRequest, res: Response) => {
 
     res.json(student);
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching student report', error: error.message });
+    res.status(500).json({ message: 'Error fetching student report' });
   }
 };
 
 export const getRiskAnalytics = async (req: AuthRequest, res: Response) => {
   try {
     const requesterRole = (req.user?.role || '').toUpperCase();
-    if (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
+    const isAuthorizedAdmin = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+    if (!isAuthorizedAdmin && requesterRole !== 'TEACHER') {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
-    // Fetch students
-    let whereClause: any = { role: { in: ['ONLINE_STUDENT', 'CENTER_STUDENT'] } };
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    // Fetch students strictly within caller's institution
+    let whereClause: any = {
+      institutionId,
+      deletedAt: null,
+      role: { in: ['ONLINE_STUDENT', 'CENTER_STUDENT'] }
+    };
     if (requesterRole === 'TEACHER') {
-       // Only students enrolled in courses taught by this teacher
+       // Only students enrolled in courses taught by this teacher in this institution
        whereClause = {
          ...whereClause,
          enrollments: {
            some: {
-             course: { teacherId: req.user?.userId }
+             course: { teacherId: req.user?.userId, institutionId }
            }
          }
        };
     }
 
+    const isTeacher = requesterRole === 'TEACHER';
+    const teacherCourseFilter = isTeacher ? { teacherId: req.user?.userId, institutionId } : { institutionId };
     const students = await db.user.findMany({
       where: whereClause,
-      include: {
-        examAttempts: true,
-        submissions: true,
+      select: {
+        ...SAFE_USER_SELECT,
+        examAttempts: { where: { exam: { course: teacherCourseFilter } } },
+        submissions: { where: { homework: { course: teacherCourseFilter } } },
         enrollments: {
+          where: { course: teacherCourseFilter },
           include: { course: true }
         }
       }
@@ -671,19 +836,47 @@ export const getRiskAnalytics = async (req: AuthRequest, res: Response) => {
 
 export const getAIStats = async (req: AuthRequest, res: Response) => {
   try {
-    const totalMessages = await db.chatMessage.count();
-    const totalSessions = await db.chatSession.count();
+    const requesterRole = (req.user?.role || '').toUpperCase();
+    const isAuthorizedAdmin = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+    if (!isAuthorizedAdmin && requesterRole !== 'TEACHER') {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
+    const sessionScope: any = {
+      user: {
+        institutionId,
+        deletedAt: null,
+        // SEC-01: Teachers only see AI stats for their own assigned/enrolled students
+        ...(requesterRole === 'TEACHER'
+          ? {
+              OR: [
+                { id: req.user?.userId },
+                { enrollments: { some: { course: { teacherId: req.user?.userId, institutionId } } } },
+                { studentTeacherLinks: { some: { teacherId: req.user?.userId } } }
+              ]
+            }
+          : {})
+      }
+    };
+    const totalMessages = await db.chatMessage.count({ where: { session: sessionScope } });
+    const totalSessions = await db.chatSession.count({ where: sessionScope });
 
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const activeSessions = await db.chatSession.findMany({
-      where: { updatedAt: { gte: thirtyDaysAgo } },
+      where: { ...sessionScope, updatedAt: { gte: thirtyDaysAgo } },
       select: { userId: true },
       distinct: ['userId']
     });
     const activeStudents = activeSessions.length;
 
     const recentSessions = await db.chatSession.findMany({
+      where: sessionScope,
       orderBy: { updatedAt: 'desc' },
       take: 5,
       include: {
@@ -710,7 +903,7 @@ export const getAIStats = async (req: AuthRequest, res: Response) => {
       conversations
     });
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching AI stats', error: error.message });
+    res.status(500).json({ message: 'Error fetching AI stats' });
   }
 };
 
@@ -726,18 +919,48 @@ export const getAcademicAssessmentController = async (req: AuthRequest, res: Res
     const requesterId = req.user?.userId;
     if (!requesterId) return res.status(401).json({ message: 'Unauthorized' });
 
+    const institutionId = resolveAuthoritativeInstitutionId(req);
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+
     const targetStudentId = req.params.studentId || (req.query.studentId as string) || requesterId;
 
     if (targetStudentId !== requesterId) {
-      if (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
-        if (requesterRole === 'PARENT') {
-          const child = await db.user.findFirst({ where: { id: targetStudentId, parentId: requesterId } });
-          if (!child) {
-            return res.status(403).json({ message: 'Forbidden: Student is not linked to parent' });
-          }
-        } else {
-          return res.status(403).json({ message: 'Forbidden' });
+      if (requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true) {
+        const target = await db.user.findFirst({
+          where: { id: targetStudentId, institutionId, deletedAt: null },
+          select: { id: true }
+        });
+        if (!target) {
+          return res.status(404).json({ message: 'Student not found' });
         }
+      } else if (requesterRole === 'TEACHER') {
+        const teacherStudent = await db.user.findFirst({
+          where: {
+            id: targetStudentId,
+            institutionId,
+            deletedAt: null,
+            OR: [
+              { enrollments: { some: { course: { teacherId: requesterId, institutionId } } } },
+              { studentTeacherLinks: { some: { teacherId: requesterId } } }
+            ]
+          },
+          select: { id: true }
+        });
+        if (!teacherStudent) {
+          return res.status(403).json({ message: 'Forbidden: Student is not assigned to teacher' });
+        }
+      } else if (requesterRole === 'PARENT') {
+        const child = await db.user.findFirst({
+          where: { id: targetStudentId, parentId: requesterId, institutionId, deletedAt: null },
+          select: { id: true }
+        });
+        if (!child) {
+          return res.status(403).json({ message: 'Forbidden: Student is not linked to parent' });
+        }
+      } else {
+        return res.status(403).json({ message: 'Forbidden' });
       }
     }
 
@@ -745,10 +968,11 @@ export const getAcademicAssessmentController = async (req: AuthRequest, res: Res
     const academic = await getStudentAcademicAssessment(targetStudentId, {
       startDate: startDate || null,
       endDate: endDate || null,
-      assessmentPeriod: term || null
+      assessmentPeriod: term || null,
+      institutionId
     });
     res.json({ academic });
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching academic assessment', error: error.message });
+    res.status(500).json({ message: 'Error fetching academic assessment' });
   }
 };

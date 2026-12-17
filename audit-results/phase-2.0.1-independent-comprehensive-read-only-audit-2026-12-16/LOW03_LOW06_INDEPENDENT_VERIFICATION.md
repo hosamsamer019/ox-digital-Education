@@ -1,0 +1,8 @@
+# Phase 2.0.1 — LOW-03 Through LOW-06 Independent Verification
+
+| ID | File / Function | Independent Audit Result | Status |
+|---|---|---|---|
+| **LOW-03** | `apps/frontend/src/app/components/student-online/StudentOnlineDashboard.tsx:4,31,70` | Sidebar entry `{ path: '/student/online/offline-records', icon: ClipboardList, label: 'واجبات ودرجات السنتر' }` matches mounted route; verified in live browser (`BROWSER-P20-ONLINE-STUDENT`) + 3 RTL screenshots. | **VERIFIED CLOSED** |
+| **LOW-04** | `services/course-service/src/controllers/course.controller.ts:1491-1503` | `updateLesson` runs `db.lessonQuiz.findMany` and rejects any foreign `q.id` with `403` **before** `db.lesson.update` (zero partial scalar writes). Verified in `phase2_0_stability_and_low_fixes.test.ts`. | **VERIFIED CLOSED** |
+| **LOW-05** | `services/course-service/src/controllers/course.controller.ts:766,779-783,790-794` | `getLessons` filters `course.deletedAt: null` for `TEACHER`, `STUDENT`, and `PRIMARY_MANAGER` while retaining `403` for unauthorized roles. Verified in `phase2_0_stability_and_low_fixes.test.ts`. | **VERIFIED CLOSED** |
+| **LOW-06** | `course.controller.ts:245-247,281-291,1085-1091` + `student-{online,center}/CourseDetailsPage.tsx:55` | `getCourseDetails` aligns `_count.lessons` with post-filter `totalLessons`, and both `CourseDetailsPage` views map `locked: Boolean(l.isLocked \|\| l.accessState === 'SCHEDULED' \|\| l.accessState === 'PREREQUISITE_LOCKED')`. **LIMITATION (MEDIUM):** `getCourses` (`course.controller.ts:281-291`) still returns raw unfiltered Prisma `c._count.lessons` alongside corrected `totalLessons`/`lessonsCount`. | **PARTIALLY VERIFIED** |

@@ -39,8 +39,8 @@ export default defineConfig({
   assetsInclude: ['**/*.svg', '**/*.csv'],
 
   server: {
-    host: '0.0.0.0',
-    port: parseInt(process.env.PORT || '8080'),
+    host: '127.0.0.1',
+    port: parseInt(process.env.PORT || '5173'),
     allowedHosts: true,
     hmr: true,
     headers: {
@@ -48,23 +48,68 @@ export default defineConfig({
     },
     proxy: {
       '/api/auth': {
-        target: process.env.VITE_AUTH_API_TARGET || 'http://localhost:4001',
+        target: process.env.VITE_AUTH_API_TARGET || 'http://127.0.0.1:4001',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/ai': {
+        target: process.env.VITE_AI_API_TARGET || 'http://127.0.0.1:4003',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/courses': {
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/homework': {
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/exams': {
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/questions': {
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/assessments': {
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/upload': {
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/payments': {
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
+        changeOrigin: true,
+        secure: false,
+      },
+      '/api/analytics': {
+        target: process.env.VITE_ANALYTICS_API_TARGET || 'http://127.0.0.1:4005',
         changeOrigin: true,
         secure: false,
       },
       '/api': {
-        target: process.env.VITE_BACKEND_PROXY_URL || 'http://localhost:4002',
+        target: process.env.VITE_BACKEND_PROXY_URL || 'http://127.0.0.1:4002',
         changeOrigin: true,
         secure: false,
       },
       '/socket.io': {
-        target: process.env.VITE_BACKEND_PROXY_URL || 'http://localhost:8080',
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
         changeOrigin: true,
         secure: false,
         ws: true,
       },
       '/uploads': {
-        target: process.env.VITE_BACKEND_PROXY_URL || 'http://localhost:8080',
+        target: process.env.VITE_COURSE_API_TARGET || 'http://127.0.0.1:4004',
         changeOrigin: true,
         secure: false,
       },

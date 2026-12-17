@@ -12,8 +12,20 @@ export interface PaymentIntent {
   provider: string;
 }
 
+export type PaymentProviderState =
+  | 'PAID'
+  | 'PENDING'
+  | 'AUTHORIZED'
+  | 'FAILED'
+  | 'VOIDED'
+  | 'REFUNDED'
+  | 'UNKNOWN';
+
 export interface PaymentVerification {
   success: boolean;
+  signatureValid?: boolean;
+  /** Phase 1.10 (SEC-03): Explicit provider state so non-terminal PENDING/AUTHORIZED callbacks never brick PENDING rows */
+  paymentState?: PaymentProviderState;
   providerOrderId: string;
   amount: number;
   currency: string;
@@ -31,6 +43,7 @@ export interface IPaymentProvider {
     currency: string;
     userId: string;
     courseId: string;
+    institutionId?: string;
     customerEmail: string;
     customerName: string;
   }): Promise<PaymentIntent>;

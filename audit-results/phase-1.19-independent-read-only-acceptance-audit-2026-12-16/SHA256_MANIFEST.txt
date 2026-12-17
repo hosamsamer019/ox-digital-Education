@@ -1,0 +1,39 @@
+﻿# Phase 1.19 Independent Read-Only Acceptance Audit SHA-256 Manifest
+# Generated: 2026-12-16T18:58:02.6638967+02:00
+# Workspace: D:\OX-DIGITAL\Mathe\OX-DIGITAL-GITHUB
+# Audit Mode: STRICTLY READ-ONLY (Zero source/test/schema/config/Git mutations)
+
+## Protected Production File
+6C6D4D0BEDEA394DC753CBC0F41608AF6BBE45F7553B9192E7C8F1B37AABA00F  docker-compose.production.yml  (UNCHANGED)
+
+## Phase 1.18 Audited Screenshots & Logs
+4565EC066CDB03B1AB97C84405ADB5BF24B35EDCF9176EE1FDA770D970894EA6  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/screenshots/parent_offline_records_1280x800.png
+65101954C3857A52729EED6EF5019726C5BFA339F589CEF7096F6D58747391B9  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/screenshots/parent_offline_records_390x844.png
+3B1FB51AD26B0C1AC947080CBCADA106BAF828F3FFEE1F07054F9C5644D77F68  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/screenshots/student_unified_lecture_1280x800.png
+3065F4D2C54A9A0E0E3362754F74CAC2E225371C6AACCC8EB9AB3112983F33BB  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/screenshots/teacher_brd_content_1280x800.png
+1CCC62293B70F0F8ACBFBC75E710D58C7197205E19CFD0A7BE82963F6B55C0AE  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/screenshots/teacher_brd_content_390x844.png
+63D4B5A53D07B3773A6715EC7C018160AC51675FCC704B6F49AAF659B3FCD9D8  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/screenshots/teacher_brd_content_768x1024.png
+561F27FCA87FC1BB3BC1C782C6E00EAF6BBE28FEEE77AEAF9F7C88148A8E82C4  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/screenshots/teacher_brd_content_preview_1280x800.png
+5B0D081AF15787B1A3ADB6D47971D205B14E3E7F01C030250C2F180182932976  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/screenshots/teacher_center_tracking_1280x800.png
+625B31CA3971190FB108531F8C98E3A10F9AAFACA2631890EEF05B98E17C891B  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/logs/course_brd_vitest.log
+310989C0C9E43F224F77DAE66A15718FC82FD8F44E877C74C114C95316FFBE4B  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/logs/course_tsc.log
+97C9716276895FF5F4AF7817B10AFF5CEBC9B9876D07C6398751C209C481B573  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/logs/frontend_build.log
+93EB0283938CB630C0F7459ECACDFCED627DBC33AE9BA7DCED65D12F2A213945  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/logs/frontend_vitest.log
+354A98EE365FC2C09D1EB43AF6CA9EAA3682DF2258A77DFCF8B58381B7DFE2C8  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/logs/p118_live_e2e.log
+8AA5780C27CF60DC9F437288CF2C330914201AEF5BC42648659B4842EEB17359  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/logs/p118_live_e2e_results.json
+17694D96FCFA334D0F8B6CA349DFEF5BD7C09611570F0CB8E88F2A05A82F52B4  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/logs/pre_p118_disposable_db_backup.sql
+3BE3587A3BFF5E08D83BB9A8B31CEA29DF4606C8267B7FFD2A6277A989A5A7E2  audit-results\phase-1.18-critical-remediation-and-brd-revalidation-2026-12-16/logs/user_vitest.log
+
+## Generated Phase 1.19 Audit Reports
+B4F0B7639EB73B7D7912CB9FADF753B7DC22528844ADB3A25E49F255835A0265  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/API_AND_DATABASE_INTEGRITY.md
+3F89443156C88E0F3A9EE673449E5ABC9064B4F66E73961DA85CF87AA967AC6E  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/BASELINE_AND_CHANGE_INTEGRITY.md
+AA39804FEA2E54E24F73365B7C31A0AA59635D766E7E2C2E7DC545E68B30EE28  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/BRD_FR01_FR09_ACCEPTANCE_MATRIX.md
+84A1E3DA709C880D0157CA9FEA417A7D75699C8B7399381AB26F329B0E7DDC53  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/BROWSER_E2E_AND_SCREENSHOT_EVIDENCE.md
+836D10A78667E84BA16A65733ED592F8B1FCB4E8FC492E04D347D5A3C822D9B4  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/EXECUTIVE_AUDIT_SUMMARY.md
+851BA49023BF072AEE5D3E52DCF09A408D3D541DEE1565EC6083D715C185BB2F  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/FINAL_INDEPENDENT_ACCEPTANCE_DECISION.md
+A7646E9396BB28C4170D484266A77034CAEB8CC092BE1CD340567C40992F63C2  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/FINANCIAL_AND_SCOPE_BOUNDARIES.md
+7D074711E3167B57851DE6FB8F96A7677AF08AF61CD4DB405E9957E7A3112F70  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/PHASE_1_17_FINDINGS_INDEPENDENT_REVIEW.md
+69556FA7043C7A13548724B119216E34C2A403485257492C2DE056330A17536D  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/PROTECTED_MEDIA_AND_URL_SECURITY.md
+B29716C44771B829CB1DF7F3BFE1269B423DDC54FD7B7D262A1EB56071501ACD  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/REMAINING_FINDINGS.md
+857A9CD4C83F0BA5B013056372AD2EFBC92EDB19DF140D9F5196F3BD902351A3  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/ROLE_AUTHORIZATION_AND_TENANT_ISOLATION.md
+517433789E2C52667A0E4AC10CEADB9439FF69C4F9FFDB1268F863252E4245E1  audit-results\phase-1.19-independent-read-only-acceptance-audit-2026-12-16/TYPESCRIPT_BUILD_AND_TEST_EVIDENCE.md

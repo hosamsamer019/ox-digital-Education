@@ -1,0 +1,22 @@
+# Phase 1.19 — Independent Closure Review of Phase 1.17 Findings
+
+| Finding | Original Defect | Affected File / Function | Independent Status | Acceptance Impact |
+|---|---|---|---|---|
+| **CRIT-01** | `GET /api/courses` leaked raw `videoUrl`/`pdfUrl` for hidden/scheduled/locked lessons & allowed `PARENT`/`ACCOUNTANT`/non-PM `ADMIN` | `course.controller.ts` (`getCourses`) | **CLOSED** | None (Verified in source + Vitest + live DB `LIVE-SEC-CRIT01`) |
+| **CRIT-02** | `GET /api/courses/lessons` leaked protected URLs & fell through for unauthorized roles | `course.controller.ts` (`getLessons`) | **CLOSED** | None (Verified in source + Vitest + live DB `LIVE-SEC-CRIT02`) |
+| **CRIT-03** | `video-ticket`, `stream`, `hls` bypassed FR-04/FR-05/FR-07 gating | `course.controller.ts` (`generateLessonVideoTicket`, `streamLessonVideo`, `streamLessonHls`) | **CLOSED** | None (Verified in source + Vitest + live DB `LIVE-SEC-CRIT03`) |
+| **HIGH-01** | `getCourseDetails`/`getLessonDetails` role fallthrough + all-student `progress` leak | `course.controller.ts` | **CLOSED** | None (Explicit allowlist, student-only `progress`, post-filter `totalLessons`) |
+| **HIGH-02** | Unsafe `javascript:`/`data:` URLs & blind `res.redirect` | `brdEducation.controller.ts` (`isSafeContentUrl`), `course.controller.ts` | **CLOSED** | None (Zod `safeUrlField` + `^https?://` check before redirect) |
+| **HIGH-03** | `updateOfflineExam` allowed `maxScore < existing grade` + Decimal overflow | `brdEducation.controller.ts`, `course.controller.ts` | **CLOSED** | None (`highestGrade` check + `9999.99` / `999.99` caps) |
+| **HIGH-04** | `prerequisitePassingScore = null` -> `0`, `cheatingDetected` not excluded, `updateLesson` missing institution check | `brdEducation.controller.ts`, `course.controller.ts` | **CLOSED** | None (`Assessment.passingScore` fallback/fail-closed, `cheatingDetected: false`, institution check on create & update) |
+| **HIGH-05** | Cross-institution IDOR in `confirmTeacherCompletion` & `getStudentVideoAnalytics` | `course.controller.ts` | **CLOSED** | None (Institution + ownership checks verified live & unit) |
+| **HIGH-06** | `createLesson` push notification leaked hidden/scheduled lessons | `course.controller.ts` | **CLOSED** | None (Suppressed when `!isPublished` or future `scheduledPublishAt`) |
+| **HIGH-07** | Orphaned `/lecture/:lessonId` route unreachable from `CourseDetailsPage` | `student-online/CourseDetailsPage.tsx`, `student-center/CourseDetailsPage.tsx` | **CLOSED** | None (Live browser `BROWSER-J3` clicked directly from `CourseDetailsPage`) |
+| **HIGH-08** | `ParentDashboard` unwired for `StudentOfflineRecordsPage` | `ParentDashboard.tsx`, `ParentOfflineRecordsPage.tsx` | **CLOSED** | None (Live browser `BROWSER-J4` + desktop/mobile screenshots) |
+| **HIGH-09** | Cairo timezone UTC-vs-local corruption on edit/save | `brdEducation.service.ts`, `TeacherBrdContentManagerPage.tsx` | **CLOSED** | None (DST-safe fixed-point conversion verified in Vitest) |
+| **HIGH-10** | Unsanitized `<a href>` XSS vector | `brdEducation.service.ts` (`sanitizeSafeUrl`), `BrdUnifiedLecturePage.tsx`, `TeacherBrdContentManagerPage.tsx` | **CLOSED** | None (Vitest verified `javascript:`/`data:` blocked) |
+| **HIGH-11** | Missing offline exam edit UI | `TeacherCenterTrackingPage.tsx` | **CLOSED** | None (Vitest + live browser `BROWSER-J2` `PUT` `200`) |
+| **HIGH-12** | Frontend `tsc --noEmit` failed (`TS2322`) | `TeacherBrdContentManagerPage.tsx:242` | **CLOSED** | None (Independently verified `FRONTEND_TSC_EXIT=0` + `vite build` `EXIT=0`) |
+| **MED-01..MED-16** | Data integrity, atomicity, PM->Teacher exam visibility, `LessonQuiz` ownership, `getUsers` search/center students, soft-delete, UI guards, test/screenshot gaps | `brdEducation.controller.ts`, `course.controller.ts`, `user.controller.ts`, frontend pages | **CLOSED** (with minor evidence limitations on MED-16) | Non-blocking (documented in `BROWSER_E2E_AND_SCREENSHOT_EVIDENCE.md`) |
+| **Phase 1.18 Adversarial #1 & #2** | `activeMediaId`/`activeMedia` omitted in selects; pre-filter `totalLessons` in `getCourseDetails` | `course.controller.ts:883,971-972,1076-1082,2446` | **CLOSED** | None (Independently verified fixed in current tree) |
+| **LOW-03** | Online student sidebar omits `/student/online/offline-records` link | `StudentOnlineDashboard.tsx:24-35,69` | **OPEN (LOW)** | Non-blocking (deferred) |

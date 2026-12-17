@@ -1,140 +1,299 @@
 @echo off
 setlocal enabledelayedexpansion
-title OX-DIGITAL Education Platform Launcher
+title OX-DIGITAL Education - Local Development Launcher (127.0.0.1 ONLY)
 
 :: ============================================================================
-:: 1. Working Directory Resolution
+:: 1. Working Directory Resolution & Optional Flags
 :: ============================================================================
 set "SCRIPT_DIR=%~dp0"
+if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 cd /d "%SCRIPT_DIR%"
 
+set "OPEN_BROWSER=1"
+set "DO_PAUSE=1"
+for %%A in (%*) do (
+    if /i "%%~A"=="--no-browser" set "OPEN_BROWSER=0"
+    if /i "%%~A"=="--no-pause" set "DO_PAUSE=0"
+)
+
 echo ============================================================================
-echo   OX-DIGITAL Education Platform Launcher / مشغل منصة أوكس الرقمية التعليمية
+echo   OX-DIGITAL Education - Local Development Stack Launcher
+echo   LOCAL DEVELOPMENT ONLY - NOT PUBLICLY ACCESSIBLE
+echo ============================================================================
+echo   Workspace : %SCRIPT_DIR%
+echo   Binding   : 127.0.0.1 (Loopback Only)
 echo ============================================================================
 echo.
 
 :: ============================================================================
-:: 2. Pre-Flight File Checks
+:: 2. Prerequisite Verification
 :: ============================================================================
-echo [1/6] Verifying working directory and configuration...
-if not exist "docker-compose.production.yml" (
-    echo [ERROR] docker-compose.production.yml not found in "%CD%".
-    echo [خطأ] تعذر العثور على ملف docker-compose.production.yml في المجلد الحالي.
-    goto :fail
-)
-if not exist ".env.production" (
-    echo [ERROR] .env.production not found in "%CD%".
-    echo [خطأ] تعذر العثور على ملف .env.production في المجلد الحالي.
+echo [1/6] Checking Node.js, npm, Docker, dependencies, and local .env files...
+
+where node >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Node.js was not found in PATH. Please install Node.js LTS.
     goto :fail
 )
 
-:: ============================================================================
-:: 3. Docker CLI & Engine Availability Check
-:: ============================================================================
-echo [2/6] Verifying Docker CLI and Docker Engine...
+where npm >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] npm was not found in PATH.
+    goto :fail
+)
+
 where docker >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Docker CLI was not found in system PATH.
-    echo Please ensure Docker Desktop is installed and added to PATH.
-    echo [خطأ] أمر docker غير موجود في مسار النظام. يرجى التأكد من تثبيت Docker Desktop.
+    echo [ERROR] Docker CLI was not found in PATH. Please install Docker Desktop.
     goto :fail
 )
 
 docker info >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Docker Engine is not running or unreachable.
-    echo Please start Docker Desktop and wait until the engine is ready.
-    echo [خطأ] محرك Docker لا يعمل حالياً. يرجى تشغيل برنامج Docker Desktop والانتظار حتى يصبح جاهزاً.
+    echo [ERROR] Docker Engine is not running. Please start Docker Desktop first.
     goto :fail
 )
 
-:: ============================================================================
-:: 4. Origin & Compose Configuration Sanity
-:: ============================================================================
-echo [3/6] Validating Compose configuration...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$f = Join-Path '%CD%' '.env.production'; if (Test-Path $f) { $t = [System.IO.File]::ReadAllText($f); if ($t -match 'trycloudflare\.com') { $t = $t -replace '(?m)^ALLOWED_ORIGINS=.*$', 'ALLOWED_ORIGINS=http://localhost:8080'; [System.IO.File]::WriteAllText($f, $t, [System.Text.Encoding]::UTF8); Write-Host '      [INFO] Sanitized stale temporary Quick Tunnel origin from .env.production.' -ForegroundColor Cyan } }"
-docker compose -p ox-digital-education --env-file .env.production -f docker-compose.production.yml config --quiet
-if errorlevel 1 (
-    echo [ERROR] Docker Compose configuration validation failed.
-    echo [خطأ] فشل التحقق من صحة ملفات تكوين Docker Compose.
+set "TSX_BIN=%SCRIPT_DIR%\node_modules\.bin\tsx.cmd"
+set "VITE_BIN=%SCRIPT_DIR%\node_modules\.bin\vite.cmd"
+
+if not exist "%TSX_BIN%" (
+    echo [ERROR] Missing "%TSX_BIN%". Run dependency installation first.
+    goto :fail
+)
+if not exist "%VITE_BIN%" (
+    echo [ERROR] Missing "%VITE_BIN%". Run dependency installation first.
     goto :fail
 )
 
-:: ============================================================================
-:: 5. Idempotent Service Startup (Avoids Unnecessary Rebuilding)
-:: ============================================================================
-echo [4/6] Checking service status and starting containers (ox-digital-education)...
-docker compose -p ox-digital-education --env-file .env.production -f docker-compose.production.yml up -d
-if errorlevel 1 (
-    echo [ERROR] Failed to start OX-DIGITAL containers.
-    echo [خطأ] تعذر بدء تشغيل حاويات منصة OX-DIGITAL.
-    goto :fail
-)
-
-:: ============================================================================
-:: 6. Health Check Polling (http://localhost:8080/health)
-:: ============================================================================
-echo [5/6] Waiting for application ingress and services to become healthy...
-set "HEALTH_URL=http://localhost:8080/health"
-set /a ATTEMPT=0
-set /a MAX_ATTEMPTS=30
-
-:poll_health
-set /a ATTEMPT+=1
-curl.exe -fs -o nul "%HEALTH_URL%" >nul 2>&1
-if %errorlevel% equ 0 goto :healthy
-
-if !ATTEMPT! geq !MAX_ATTEMPTS! (
-    echo [ERROR] Health check timeout reached while waiting for %HEALTH_URL%.
-    echo [خطأ] انتهت مهلة الانتظار للتحقق من جاهزية الخادم على المنفذ 8080.
-    echo Container status snapshot:
-    docker compose -p ox-digital-education --env-file .env.production -f docker-compose.production.yml ps
-    goto :fail
-)
-
-timeout /t 2 /nobreak >nul 2>&1 || ping -n 3 127.0.0.1 >nul
-goto :poll_health
-
-:healthy
-echo [INFO] Gateway health check passed (HTTP 200 OK).
-echo [معلومات] تم اجتياز فحص الصحة بنجاح وجاهزية بوابة الدخول.
-
-:: ============================================================================
-:: 7. Launch Browser at http://localhost:8080/
-:: ============================================================================
-echo [6/6] Launching default web browser...
-set "TARGET_PATH=%~1"
-if not "!TARGET_PATH!"=="" (
-    if "!TARGET_PATH:~0,4!"=="http" (
-        start "" "!TARGET_PATH!"
-    ) else (
-        if not "!TARGET_PATH:~0,1!"=="/" set "TARGET_PATH=/!TARGET_PATH!"
-        start "" "http://localhost:8080!TARGET_PATH!"
+for %%E in (
+    ".env"
+    "services\auth-service\.env"
+    "services\user-service\.env"
+    "services\ai-service\.env"
+    "services\course-service\.env"
+    "services\analytics-service\.env"
+) do (
+    if not exist "%SCRIPT_DIR%\%%~E" (
+        echo [ERROR] Missing required local environment file: %%~E
+        goto :fail
     )
+)
+echo [OK] Prerequisites verified.
+echo.
+
+:: ============================================================================
+:: 3. Dedicated Local PostgreSQL (127.0.0.1:5435) & Redis (127.0.0.1:6385)
+:: ============================================================================
+echo [2/6] Verifying isolated local PostgreSQL and Redis containers...
+
+call :ensure_container ox-digital-verify-postgres
+if errorlevel 1 goto :fail
+
+call :ensure_container ox-digital-verify-redis
+if errorlevel 1 goto :fail
+
+echo [INFO] Waiting for PostgreSQL readiness (ox-digital-verify-postgres)...
+set /a PG_TRY=0
+:wait_pg
+set /a PG_TRY+=1
+docker exec ox-digital-verify-postgres pg_isready -h 127.0.0.1 -p 5432 >nul 2>&1
+if %errorlevel% equ 0 goto :pg_ready
+if !PG_TRY! geq 20 (
+    echo [ERROR] PostgreSQL did not become ready in time.
+    goto :fail
+)
+ping -n 2 127.0.0.1 >nul
+goto :wait_pg
+:pg_ready
+echo [OK] PostgreSQL ready at 127.0.0.1:5435 (ox_digital_disposable_verify).
+
+echo [INFO] Waiting for Redis readiness (ox-digital-verify-redis)...
+set /a RD_TRY=0
+:wait_rd
+set /a RD_TRY+=1
+for /f "delims=" %%R in ('docker exec ox-digital-verify-redis redis-cli ping 2^>nul') do set "RD_RESP=%%R"
+if /i "!RD_RESP!"=="PONG" goto :rd_ready
+if !RD_TRY! geq 15 (
+    echo [ERROR] Redis did not respond with PONG in time.
+    goto :fail
+)
+ping -n 2 127.0.0.1 >nul
+goto :wait_rd
+:rd_ready
+echo [OK] Redis ready at 127.0.0.1:6385.
+echo.
+
+:: ============================================================================
+:: 4. Start Backend Services Strictly on 127.0.0.1 (Dependency Order)
+:: ============================================================================
+echo [3/6] Starting local backend microservices (127.0.0.1 only)...
+
+call :ensure_backend_service "Auth Service" "services\auth-service" 4001 "http://127.0.0.1:4001/health"
+if errorlevel 1 goto :fail
+
+call :ensure_backend_service "User Service" "services\user-service" 4002 "http://127.0.0.1:4002/health"
+if errorlevel 1 goto :fail
+
+call :ensure_backend_service "AI Service" "services\ai-service" 4003 "http://127.0.0.1:4003/health"
+if errorlevel 1 goto :fail
+
+call :ensure_backend_service "Course Service" "services\course-service" 4004 "http://127.0.0.1:4004/health"
+if errorlevel 1 goto :fail
+
+call :ensure_backend_service "Analytics Service" "services\analytics-service" 4005 "http://127.0.0.1:4005/health"
+if errorlevel 1 goto :fail
+
+echo.
+
+:: ============================================================================
+:: 5. Start Frontend Vite Server Strictly on 127.0.0.1:5173
+:: ============================================================================
+echo [4/6] Starting local Frontend Vite server (127.0.0.1:5173)...
+
+curl.exe -fs -o nul "http://127.0.0.1:5173/" >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [SKIP] Frontend already running and healthy at http://127.0.0.1:5173/
 ) else (
-    start "" "http://localhost:8080/"
+    call :check_port_conflict 5173 "Frontend"
+    if errorlevel 1 goto :fail
+
+    echo [START] Launching Frontend Vite server on 127.0.0.1:5173...
+    start "OX-DIGITAL Frontend (127.0.0.1:5173)" cmd /k "cd /d "%SCRIPT_DIR%\apps\frontend" && "%VITE_BIN%" --host 127.0.0.1 --port 5173 --strictPort"
+    call :wait_http "Frontend" "http://127.0.0.1:5173/" 30
+    if errorlevel 1 goto :fail
+)
+echo.
+
+:: ============================================================================
+:: 6. Final Health & Loopback Summary
+:: ============================================================================
+echo [5/6] Verifying all local endpoints...
+for %%U in (
+    "http://127.0.0.1:4001/health"
+    "http://127.0.0.1:4002/health"
+    "http://127.0.0.1:4003/health"
+    "http://127.0.0.1:4004/health"
+    "http://127.0.0.1:4005/health"
+    "http://127.0.0.1:5173/"
+) do (
+    curl.exe -fs -o nul "%%~U" >nul 2>&1
+    if errorlevel 1 (
+        echo [ERROR] Final health verification failed for %%~U
+        goto :fail
+    )
+)
+echo [OK] All 6 local HTTP endpoints responded with HTTP 200.
+echo.
+
+if "%OPEN_BROWSER%"=="1" (
+    echo [6/6] Opening http://127.0.0.1:5173 in your default browser...
+    start "" "http://127.0.0.1:5173"
+) else (
+    echo [6/6] Browser launch skipped via --no-browser flag.
 )
 
 echo.
 echo ============================================================================
-echo   OX-DIGITAL Education is active at: http://localhost:8080/
-echo   منصة أوكس الرقمية التعليمية تعمل الآن بنجاح على: http://localhost:8080/
+echo   OX-DIGITAL Education Local Development Stack is READY
+echo   LOCAL DEVELOPMENT ONLY - NOT PUBLICLY ACCESSIBLE
+echo ============================================================================
+echo   Frontend          : http://127.0.0.1:5173
+echo   Auth Service      : http://127.0.0.1:4001/health
+echo   User Service      : http://127.0.0.1:4002/health
+echo   AI Service        : http://127.0.0.1:4003/health
+echo   Course Service    : http://127.0.0.1:4004/health
+echo   Analytics Service : http://127.0.0.1:4005/health
+echo   PostgreSQL        : 127.0.0.1:5435 (ox_digital_disposable_verify)
+echo   Redis             : 127.0.0.1:6385
 echo ============================================================================
 echo.
-echo [INFO] Topology: 100%% isolated inside Docker (ox-digital-education).
-echo [INFO] Database: PostgreSQL isolated on dev port 5433 (no port 5432 collision).
-echo [INFO] Sibling Platform (AL-SADEN): 100%% untouched and preserved.
-echo.
-echo Press any key to close this launcher window...
-pause >nul
+if "%DO_PAUSE%"=="1" (
+    echo Press any key to close this launcher window...
+    pause >nul
+)
 exit /b 0
+
+:: ============================================================================
+:: Helper Subroutines
+:: ============================================================================
+
+:ensure_container
+set "C_NAME=%~1"
+set "C_RUNNING="
+for /f "delims=" %%S in ('docker inspect -f "{{.State.Running}}" %C_NAME% 2^>nul') do set "C_RUNNING=%%S"
+if /i "%C_RUNNING%"=="true" (
+    echo [SKIP] Container %C_NAME% is already running.
+    exit /b 0
+)
+if /i "%C_RUNNING%"=="false" (
+    echo [START] Starting existing isolated container %C_NAME%...
+    docker start %C_NAME% >nul
+    if errorlevel 1 (
+        echo [ERROR] Failed to start container %C_NAME%.
+        exit /b 1
+    )
+    exit /b 0
+)
+echo [ERROR] Isolated container %C_NAME% does not exist. Do not auto-recreate without authorization.
+exit /b 1
+
+:check_port_conflict
+set "CHK_PORT=%~1"
+set "CHK_NAME=%~2"
+netstat -ano | findstr /R /C:":%CHK_PORT% .*LISTENING" >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [ERROR] Port %CHK_PORT% is already occupied by another process, and %CHK_NAME% health check failed.
+    echo [ERROR] Aborting safely without killing any unrelated process.
+    exit /b 1
+)
+exit /b 0
+
+:ensure_backend_service
+set "SVC_NAME=%~1"
+set "SVC_REL=%~2"
+set "SVC_PORT=%~3"
+set "SVC_HEALTH=%~4"
+
+curl.exe -fs -o nul "%SVC_HEALTH%" >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [SKIP] %SVC_NAME% already running and healthy on 127.0.0.1:%SVC_PORT%.
+    exit /b 0
+)
+
+call :check_port_conflict %SVC_PORT% "%SVC_NAME%"
+if errorlevel 1 exit /b 1
+
+echo [START] Launching %SVC_NAME% on 127.0.0.1:%SVC_PORT%...
+start "OX-DIGITAL %SVC_NAME% (127.0.0.1:%SVC_PORT%)" cmd /k "cd /d "%SCRIPT_DIR%\%SVC_REL%" && set HOST=127.0.0.1 && set PORT=%SVC_PORT% && "%TSX_BIN%" src/index.ts"
+
+call :wait_http "%SVC_NAME%" "%SVC_HEALTH%" 30
+exit /b %errorlevel%
+
+:wait_http
+set "W_NAME=%~1"
+set "W_URL=%~2"
+set "W_MAX=%~3"
+set /a W_TRY=0
+:wait_http_loop
+set /a W_TRY+=1
+curl.exe -fs -o nul "%W_URL%" >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [OK] %W_NAME% is healthy (%W_URL%).
+    exit /b 0
+)
+if !W_TRY! geq %W_MAX% (
+    echo [ERROR] %W_NAME% failed to become healthy within timeout (%W_URL%).
+    exit /b 1
+)
+ping -n 2 127.0.0.1 >nul
+goto :wait_http_loop
 
 :fail
 echo.
 echo ============================================================================
-echo   [FAIL] OX-DIGITAL Education startup failed.
-echo   [فشل] تعذر تشغيل منظومة OX-DIGITAL التعليمية بنجاح.
+echo   [FAIL] OX-DIGITAL Education local startup did not complete.
 echo ============================================================================
 echo.
-pause
+if "%DO_PAUSE%"=="1" pause
 exit /b 1

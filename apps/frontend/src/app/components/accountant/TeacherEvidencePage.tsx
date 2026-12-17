@@ -16,7 +16,6 @@ import {
   RefreshCw,
   Users
 } from 'lucide-react';
-import { TEACHER_EVIDENCE_LIST } from './mockData';
 import { TeacherLessonEvidence } from './types';
 import { brdSubscriptionService } from '../../services/brdSubscription.service';
 
@@ -36,21 +35,21 @@ export default function TeacherEvidencePage() {
         setLiveTeachers(res.teachers || []);
         setBranchInfo(res.branch || null);
         if (res.teachers && res.teachers.length > 0) {
-          // Map real branch teachers into evidence view
-          const mapped: TeacherLessonEvidence[] = res.teachers.map((tch: any, idx: number) => ({
+          // Map real branch teachers into evidence view without fabricated financial figures
+          const mapped: TeacherLessonEvidence[] = res.teachers.map((tch: any) => ({
             id: `ev-live-${tch.id}`,
             teacherId: tch.id.slice(0, 8),
             teacherName: tch.name,
-            subject: 'الرياضيات العامة والمتخصصة',
-            grade: 'الصفوف المعتمدة بالفرع',
-            lessonTitle: `المحاضرات والدروس المنفذة — ${tch.name}`,
-            provisionalHours: 2,
+            subject: tch.subject || '—',
+            grade: res.branch?.name || '—',
+            lessonTitle: `${t('سجل المعلم بالفرع')} — ${tch.name}`,
+            provisionalHours: 0,
             attendanceVerifiedStudents: tch.activeStudentsCount || 0,
-            accruedCompensationHolding: (tch.activeStudentsCount || 0) * 150,
-            status: 'PENDING_POLICY_UP704',
-            statusLabel: t('معلق لحين اعتماد معادلة الاستحقاق (UP-704)'),
-            attendanceSheetDoc: `حصر كشف حضور — ${tch.name}`,
-            deliveredDate: new Date().toISOString().split('T')[0]
+            accruedCompensationHolding: 0,
+            status: 'HELD_PENDING_UP704',
+            statusLabel: t('تُحسب المستحقات من التحصيلات الفعلية المؤكدة فقط'),
+            attendanceSheetDoc: `${t('سجل التحصيلات المؤكدة')} — ${tch.name}`,
+            deliveredDate: '—'
           }));
           setEvidenceList(mapped);
         } else {
@@ -142,7 +141,7 @@ export default function TeacherEvidencePage() {
                   {ev.statusLabel}
                 </span>
                 <span className="text-xs text-slate-400 block mt-1">
-                  {t('مبلغ الاستحقاق التقديري المعلق:')} {ev.accruedCompensationHolding.toLocaleString('ar-EG')} {t('ج.م')}
+                  {t('يتم احتساب مستحقات المعلم بناءً على المبالغ المحصّلة فعلياً فقط')}
                 </span>
               </div>
             </div>
@@ -154,16 +153,16 @@ export default function TeacherEvidencePage() {
               </div>
 
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-                <span className="text-slate-400 block mb-0.5">{t('الطلاب الحاضرون الموثقون:')}</span>
+                <span className="text-slate-400 block mb-0.5">{t('الطلاب المقيدون النشطون:')}</span>
                 <span className="font-black text-emerald-600 text-sm">
-                  {ev.attendanceVerifiedStudents} {t('طالباً حاضراً')}
+                  {ev.attendanceVerifiedStudents} {t('طالباً نشطاً')}
                 </span>
               </div>
 
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-                <span className="text-slate-400 block mb-0.5">{t('مدة المحاضرة الفعلية:')}</span>
+                <span className="text-slate-400 block mb-0.5">{t('مصدر احتساب الاستحقاق:')}</span>
                 <span className="font-bold text-slate-900 dark:text-white">
-                  {ev.provisionalHours} {t('ساعة تدريسية')}
+                  {t('التحصيلات المؤكدة فقط')}
                 </span>
               </div>
             </div>

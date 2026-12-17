@@ -5,7 +5,7 @@ import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 
 import authRoutes from './routes/auth.routes.js';
-import { logger, globalErrorHandler, validateEnv, createCorsOptions, configureTrustProxy, initRedis } from '@shared/utils';
+import { logger, globalErrorHandler, validateEnv, createCorsOptions, configureTrustProxy, initRedisForService } from '@shared/utils';
 
 dotenv.config();
 validateEnv();
@@ -32,17 +32,19 @@ app.use('/api/auth', authRoutes);
 app.use(globalErrorHandler);
 
 if (process.env.NODE_ENV !== 'test') {
-  initRedis().catch((err) => {
-    logger.error('Failed to initialize Redis at startup:', err);
-    if (process.env.NODE_ENV === 'production') {
-      logger.error('CRITICAL: Redis is required for production auth-service. Exiting.');
+  const HOST = process.env.HOST || '127.0.0.1';
+  // Phase 1.8 (SEC-10): Redis must be initialized BEFORE login/refresh/revocation traffic is accepted
+  // (previously listen() raced an un-awaited initRedis()).
+  initRedisForService('auth-service')
+    .then(() => {
+      app.listen(Number(PORT), HOST, () => {
+        logger.info(`🚀 Auth Service running on http://${HOST}:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      logger.error('CRITICAL: Redis is required for production auth-service. Exiting.', err);
       process.exit(1);
-    }
-  });
-
-  app.listen(PORT, () => {
-    logger.info(`🚀 Auth Service running on http://localhost:${PORT}`);
-  });
+    });
 }
 
 export default app;

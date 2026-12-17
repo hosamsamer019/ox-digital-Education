@@ -1,0 +1,13 @@
+# Phase 1.10 — Security Behavioral & Adversarial Test Matrix
+
+| Suite / File | Test Case | Scenario | Expected | Actual |
+|---|---|---|---|---|
+| `auth-service/test/phase1_10_auth_redis_closure.test.ts` | `logout succeeds (200)... and fails closed (503)...` | Logout with ready Redis vs disconnected Redis in prod | `200` + JTI stored; `503 SESSION_STORE_UNAVAILABLE` + cookie preserved | **PASS** |
+| `auth-service/test/phase1_10_auth_redis_closure.test.ts` | `refreshToken atomically rejects concurrent replay...` | `Promise.all` same refresh token, missing `jti`, Redis outage | `[200, 401]`, `401`, `503 SESSION_STORE_UNAVAILABLE` | **PASS** |
+| `auth-service/test/phase1_10_auth_redis_closure.test.ts` | `changePassword fails closed (503) BEFORE mutating PostgreSQL...` | Password change with Redis down, then disconnect/recovery preserving revocation | `503` + `db.user.update` not called; revocation holds after reconnect | **PASS** |
+| `course-service/phase1_10_security_closure.test.ts` | `submitAssessment rejects expired attempt (403)...` | Late submission after `expiresAt` + concurrent `Promise.all` on-time submissions | `403 ASSESSMENT_EXPIRED` (committed `TIME_EXPIRED`, no score); `[200, 403]` + `assessment` stripped | **PASS** |
+| `course-service/phase1_10_security_closure.test.ts` | `startAssessment denies cross-institution BEFORE...` | Cross-tenant unpublished course, cross-course `lessonId`, student `examAccessCode`/`allowedIps` | `403 CROSS_INSTITUTION_DENIED`, `403`, fields undefined | **PASS** |
+| `course-service/phase1_10_security_closure.test.ts` | `Paymob pending/is_auth and Fawry UNPAID stay PENDING...` | Paymob `pending`/`is_auth`/missing `INTEGRATION_ID`, Fawry `UNPAID`/mismatch, Stripe `unpaid`/enrollment retry, lazy storage | `PENDING`/`AUTHORIZED`/`503`, `courseEnrollment.upsert` called on retry without payment mutation | **PASS** |
+| `analytics-service/test/phase1_10_stripe_enrollment_recovery.test.ts` | `analytics stripeWebhook atomically enrolls...` | Course-linked `PENDING` payment completes, retry recovers enrollment, cross-tenant `payment_failed` rejected | Atomic `COMPLETED` + enrollment; retry recovers enrollment; cross-tenant ignored | **PASS** |
+| `analytics-service/test/phase1_10_stripe_enrollment_recovery.test.ts` | `stop_server.bat... and docker-compose.yml...` | `IMAGENAME eq cmd.exe`, `Administrator:*`, `--type container`, `HOST=0.0.0.0`, `REDIS_URL`, no `alsaden-nginx` | All verified | **PASS** |
+| **Prior 15 Side-Effect-Free Suites** | 75 existing security, financial & UI regression tests | Full cross-service regression sweep | **75 / 75 PASS** | **PASS** |

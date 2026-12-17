@@ -52,7 +52,7 @@ export default function CourseDetailsPage() {
                 title: l.title,
                 duration: l.duration || 'غير محدد',
                 completed: isCompleted,
-                locked: false
+                locked: Boolean(l.isLocked || l.accessState === 'SCHEDULED' || l.accessState === 'PREREQUISITE_LOCKED')
               };
             });
             setLessons(mappedLessons);
@@ -164,7 +164,7 @@ export default function CourseDetailsPage() {
             {lessons.map((lesson) => (
               <div
                 key={lesson.id}
-                onClick={() => !lesson.locked && navigate(`/student/center/videos/${lesson.id}`)}
+                onClick={() => navigate(`/student/center/lecture/${lesson.id}`)}
                 className={`flex items-center gap-4 p-4 rounded-xl border transition-all ${
                   lesson.locked
                     ? 'border-slate-200 dark:border-slate-800/80 bg-slate-500/5 cursor-not-allowed opacity-75'

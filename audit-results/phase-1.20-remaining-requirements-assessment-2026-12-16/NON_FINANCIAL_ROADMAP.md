@@ -1,0 +1,7 @@
+# Phase 1.20 — Non-Financial Roadmap (Prioritized by Value, Security & Readiness)
+
+| Priority | Group | Included Items | Business Value & Readiness |
+|---|---|---|---|
+| **Priority 1 (Immediate — Ready Now)** | **Platform Stability, Broken UI & Deferred Low Maintenance** | `NF-01` (`<Toaster />`), `NF-02` (`/courses/uploads` route order), `NF-03` (`FinancialRestrictedPage` loop), `NF-04` (`AccountantReportsPage` key), `NF-05` (`ProtectedRoute` online student gate), `NF-06..NF-09` (dead Risk/Chatbot/Search/Exam-Report UI), `NF-11` (local stop script), `LOW-03..LOW-06` | **HIGHEST** — Fixes real daily broken UI/routes, zero DB/schema risk, zero blocked owner decisions. |
+| **Priority 2 (Medium-Term)** | **UX Polish, Pagination, N+1 Performance & Localization** | `NF-12` (`*` fallback routes in 5 dashboards, replace 45 `alert()`/`confirm()`, paginate 22/25 tables, fix 7 N+1 queries, stop duplicate 30s polling), `NF-13` (dynamic `dir` for English LTR & clean English dictionary) | **MEDIUM-HIGH** — Improves speed, reliability, and bilingual usability without schema changes. |
+| **Priority 3 (Pre-Deployment / Ops)** | **Migration Ordering, RLS, CI/CD & Repo Hygiene** | `NF-10` (fix `20261105`/`20261106` Prisma migration order + RLS review), `NF-14` (`REQ-30` containerized staging runtime, `REQ-31` load testing, GitHub CodeQL/Semgrep/Trivy/ZAP, archive dead root `.md` & unused `PrimaryManagerDashboard` / `packages/shared/src/accounting/*`) | **HIGH (Before any VPS/Staging deployment)** — Requires dedicated ops/DB migration approval (`ACT-01..05`). |

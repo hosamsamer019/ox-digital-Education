@@ -11,10 +11,12 @@ import { logger } from '@shared/utils';
 import https from 'node:https';
 import http from 'node:http';
 import { isGoogleDriveUrl, isYouTubeUrl, requestDriveIngestion } from '../services/driveIngestion.service.js';
+import { evaluateLessonAccessForStudent, isSafeContentUrl } from './brdEducation.controller.js';
 
 const courseCreateSchema = z.object({
   title: z.string().min(3),
   description: z.string().optional(),
+  order: z.number().int().min(0).optional().default(0),
   category: z.string().optional(),
   price: z.number().min(0).optional().default(0),
   status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional().default('PUBLISHED'),
@@ -29,6 +31,7 @@ const courseCreateSchema = z.object({
 const courseUpdateSchema = z.object({
   title: z.string().min(3).optional(),
   description: z.string().optional(),
+  order: z.number().int().min(0).optional(),
   category: z.string().optional(),
   price: z.number().min(0).optional(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional(),
@@ -43,11 +46,14 @@ const courseUpdateSchema = z.object({
 export const getRequesterInfo = (req: AuthRequest) => {
   const role = (req.user?.role || '').toUpperCase();
   const userId = req.user?.userId || (req.user as any)?.id;
+  const isPrimaryManager =
+    (role === 'ADMIN' || role === 'PRIMARY_MANAGER') &&
+    Boolean((req.user as any)?.isPrimaryManager);
   const isManagerOrAdmin =
     role === 'ADMIN' ||
     role === 'PRIMARY_MANAGER' ||
     Boolean((req.user as any)?.isPrimaryManager);
-  return { role, userId, isManagerOrAdmin };
+  return { role, userId, isManagerOrAdmin, isPrimaryManager };
 };
 
 export const getAuthorizedInstitutionId = (req: AuthRequest): string | null => {
@@ -79,10 +85,23 @@ export async function validateBranchOwnership(
   return Boolean(branch);
 }
 
+const safeUrlField = z
+  .string()
+  .optional()
+  .nullable()
+  .refine((val) => isSafeContentUrl(val), { message: 'Unsafe or invalid URL protocol' });
+
 const lessonCreateSchema = z.object({
   title: z.string().min(3, 'Title is too short'),
-  videoUrl: z.string().optional(),
-  fileUrl: z.string().optional(),
+  order: z.number().int().min(0).optional().default(0),
+  videoUrl: safeUrlField,
+  homeworkVideoUrl: safeUrlField,
+  fileUrl: safeUrlField,
+  pdfUrl: safeUrlField,
+  isPublished: z.boolean().optional().default(true),
+  scheduledPublishAt: z.string().datetime({ offset: true }).optional().nullable(),
+  prerequisiteAssessmentId: z.string().uuid().optional().nullable(),
+  prerequisitePassingScore: z.number().min(0).max(999.99).optional().nullable(),
   courseId: z.string().uuid('Invalid Course ID'),
   quizzes: z.array(z.object({
     timestampSec: z.number().min(0),
@@ -94,8 +113,15 @@ const lessonCreateSchema = z.object({
 
 const lessonUpdateSchema = z.object({
   title: z.string().min(3).optional(),
-  videoUrl: z.string().optional(),
-  fileUrl: z.string().optional(),
+  order: z.number().int().min(0).optional(),
+  videoUrl: safeUrlField,
+  homeworkVideoUrl: safeUrlField,
+  fileUrl: safeUrlField,
+  pdfUrl: safeUrlField,
+  isPublished: z.boolean().optional(),
+  scheduledPublishAt: z.string().datetime({ offset: true }).optional().nullable(),
+  prerequisiteAssessmentId: z.string().uuid().optional().nullable(),
+  prerequisitePassingScore: z.number().min(0).max(999.99).optional().nullable(),
   quizzes: z.array(z.object({
     id: z.string().uuid().optional(),
     timestampSec: z.number().min(0),
@@ -112,8 +138,11 @@ export const getCourses = async (req: AuthRequest, res: Response) => {
     const skip = (page - 1) * limit;
 
     let whereClause: any = {};
-    const { role: requesterRole, userId: requesterId, isManagerOrAdmin } = getRequesterInfo(req);
-    const isStudent = requesterRole === 'ONLINE_STUDENT' || requesterRole === 'CENTER_STUDENT';
+    const { role: requesterRole, userId: requesterId, isManagerOrAdmin, isPrimaryManager } = getRequesterInfo(req);
+    const isStudent =
+      requesterRole === 'ONLINE_STUDENT' ||
+      requesterRole === 'CENTER_STUDENT' ||
+      requesterRole === 'STUDENT';
 
     // Authoritative server-side tenant isolation: scope courses strictly to authenticated institution
     const institutionId = getAuthorizedInstitutionId(req);
@@ -134,13 +163,15 @@ export const getCourses = async (req: AuthRequest, res: Response) => {
       }
       whereClause.enrollments = { some: { studentId: requesterId } };
       whereClause.institutionId = institutionId;
-    } else {
-      // MANAGER / ADMIN: Scope strictly to manager's institution (stable historical ownership).
-      // Clean application-level fail-closed guard: if manager has no institution context, return empty set immediately.
+    } else if (isPrimaryManager) {
+      // PRIMARY MANAGER: Scope strictly to manager's institution (fail-closed)
       if (!institutionId) {
         return res.json({ data: [], total: 0, page, limit, totalPages: 0 });
       }
       whereClause.institutionId = institutionId;
+    } else {
+      // CRIT-01 / HIGH-01: Explicit fail-closed denial for PARENT, ACCOUNTANT, non-PM ADMIN, or unknown roles
+      return res.status(403).json({ message: 'Forbidden: Role is not authorized to list courses' });
     }
 
     // Status filter handling
@@ -179,17 +210,28 @@ export const getCourses = async (req: AuthRequest, res: Response) => {
       whereClause.branchId = req.query.branchId.trim();
     }
     
-    const courses = await db.course.findMany({
+    const courses = await (db as any).course.findMany({
       where: whereClause,
       skip,
       take: limit,
       include: {
         lessons: {
+          where: { deletedAt: null },
+          orderBy: [{ order: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
           select: {
             id: true,
             title: true,
+            order: true,
             videoUrl: true,
+            homeworkVideoUrl: true,
             pdfUrl: true,
+            isPublished: true,
+            scheduledPublishAt: true,
+            prerequisiteAssessmentId: true,
+            prerequisitePassingScore: true,
+            deletedAt: true,
+            activeMediaId: true,
+            activeMedia: { select: { status: true, canonicalSource: true, masterPlaylistKey: true } },
             courseId: true,
             createdAt: true,
             publishedAt: true,
@@ -204,18 +246,32 @@ export const getCourses = async (req: AuthRequest, res: Response) => {
           select: { enrollments: true, lessons: true, exams: true, homeworks: true }
         }
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] as any
     });
     
-    const enrichedCourses = courses.map((c: any) => {
-      const courseTotalLessons = c.lessons?.length || c._count?.lessons || 0;
+    // CRIT-01: Enforce FR-04/FR-05/FR-07 server-side access & URL stripping on embedded lessons for students
+    const enrichedCourses = await Promise.all(courses.map(async (c: any) => {
+      let safeLessons = Array.isArray(c.lessons) ? c.lessons : [];
+      if (isStudent && requesterId) {
+        const evaluated = await Promise.all(
+          safeLessons.map(async (l: any) => {
+            const evalRes = await evaluateLessonAccessForStudent(l, requesterId);
+            if (!evalRes.visible || !evalRes.sanitizedLesson) return null;
+            return {
+              ...evalRes.sanitizedLesson,
+              progress: evalRes.accessState === 'AVAILABLE' ? l.progress : undefined,
+            };
+          })
+        );
+        safeLessons = evaluated.filter(Boolean);
+      }
+
+      const courseTotalLessons = safeLessons.length;
       let courseCompletedLessons = 0;
-      if (c.lessons && Array.isArray(c.lessons)) {
-        for (const l of c.lessons) {
-          const prog = l.progress?.[0];
-          if (prog?.watched || prog?.status === 'COMPLETED' || (prog?.progress && prog.progress >= 90)) {
-            courseCompletedLessons++;
-          }
+      for (const l of safeLessons) {
+        const prog = Array.isArray(l.progress) ? l.progress[0] : l.progress;
+        if (prog?.watched || prog?.status === 'COMPLETED' || (prog?.progress && prog.progress >= 90)) {
+          courseCompletedLessons++;
         }
       }
       const progressPct = courseTotalLessons > 0
@@ -224,6 +280,11 @@ export const getCourses = async (req: AuthRequest, res: Response) => {
 
       return {
         ...c,
+        _count: {
+          ...(c._count || {}),
+          lessons: courseTotalLessons
+        },
+        lessons: safeLessons,
         lessonsCount: courseTotalLessons,
         completedCount: courseCompletedLessons,
         progress: progressPct,
@@ -232,7 +293,7 @@ export const getCourses = async (req: AuthRequest, res: Response) => {
         completedLessons: courseCompletedLessons,
         completionPercentage: progressPct
       };
-    });
+    }));
 
     const total = await db.course.count({ where: whereClause });
     
@@ -256,6 +317,10 @@ export const getAvailableCourses = async (req: AuthRequest, res: Response) => {
 
     const studentId = req.user?.userId;
     if (!studentId) return res.status(401).json({ message: 'Unauthorized' });
+    const callerRole = String(req.user?.role || '').toUpperCase();
+    if (!['ONLINE_STUDENT', 'CENTER_STUDENT', 'STUDENT'].includes(callerRole)) {
+      return res.status(403).json({ message: 'Forbidden: Only student accounts can self-enroll in courses' });
+    }
 
     const student = await db.user.findUnique({ where: { id: studentId } });
     if (!student) return res.status(404).json({ message: 'User not found' });
@@ -317,21 +382,31 @@ export const getAvailableCourses = async (req: AuthRequest, res: Response) => {
       whereClause.OR = orConditions;
     }
 
-    const courses = await db.course.findMany({
+    const courses = await (db as any).course.findMany({
       where: whereClause,
       skip,
       take: limit,
       include: {
         teacher: { select: { id: true, name: true } },
-        _count: { select: { lessons: true } }
+        _count: {
+          select: {
+            lessons: { where: { deletedAt: null, isPublished: true } }
+          }
+        }
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] as any
     });
+
+    const mappedAvailable = courses.map((c: any) => ({
+      ...c,
+      totalLessons: c._count?.lessons ?? 0,
+      lessonsCount: c._count?.lessons ?? 0,
+    }));
 
     const total = await db.course.count({ where: whereClause });
 
     res.json({
-      data: courses,
+      data: mappedAvailable,
       total,
       page,
       limit,
@@ -347,6 +422,10 @@ export const enrollCourse = async (req: AuthRequest, res: Response) => {
     const { id: courseId } = req.params;
     const studentId = req.user?.userId;
     if (!studentId) return res.status(401).json({ message: 'Unauthorized' });
+    const callerRole = String(req.user?.role || '').toUpperCase();
+    if (!['ONLINE_STUDENT', 'CENTER_STUDENT', 'STUDENT'].includes(callerRole)) {
+      return res.status(403).json({ message: 'Forbidden: Only student accounts can self-enroll in courses' });
+    }
 
     const student = await db.user.findUnique({ where: { id: studentId } });
     if (!student) return res.status(404).json({ message: 'Student not found' });
@@ -376,8 +455,29 @@ export const enrollCourse = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'Already enrolled in this course' });
     }
 
-    // Note: For paid courses, payment logic would go here.
-    // Assuming enrollment is free or handled manually for now.
+    // Phase 1.12 (PAY-02) & Phase 1.13: Paid courses (or invalid non-finite/negative price) MUST fail closed
+    // and require an authoritative COMPLETED payment. Free courses (price === 0) allow direct enrollment.
+    const coursePrice = Number(course.price);
+    if (!Number.isFinite(coursePrice) || coursePrice < 0) {
+      return res.status(400).json({ message: 'Invalid course price configuration' });
+    }
+    if (coursePrice > 0) {
+      const completedPayment = await db.payment.findFirst({
+        where: {
+          userId: studentId,
+          courseId,
+          institutionId,
+          status: 'COMPLETED',
+        },
+        select: { id: true },
+      });
+      if (!completedPayment) {
+        return res.status(402).json({
+          message: 'Payment required before enrolling in this paid course',
+          code: 'PAYMENT_REQUIRED',
+        });
+      }
+    }
     
     const enrollment = await db.courseEnrollment.create({
       data: {
@@ -387,7 +487,10 @@ export const enrollCourse = async (req: AuthRequest, res: Response) => {
     });
 
     res.status(201).json({ message: 'Enrolled successfully', enrollment });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 'P2002') {
+      return res.status(409).json({ message: 'Already enrolled in this course' });
+    }
     console.error(error);
     res.status(500).json({ message: 'Internal server error' });
   }
@@ -524,8 +627,34 @@ export const confirmTeacherCompletion = async (req: AuthRequest, res: Response) 
   try {
     const { id: lessonId } = req.params;
     const { studentId } = req.body;
-    
+    const { role: requesterRole, userId: requesterId, isPrimaryManager } = getRequesterInfo(req);
+    const institutionId = getAuthorizedInstitutionId(req);
+
+    if (!institutionId || (requesterRole !== 'TEACHER' && !isPrimaryManager)) {
+      return res.status(403).json({ message: 'Forbidden: Teacher or Primary Manager required' });
+    }
     if (!studentId) return res.status(400).json({ message: 'studentId required' });
+
+    // HIGH-05: Verify lesson and student belong to the authenticated institution and authorized teacher scope
+    const [lesson, student] = await Promise.all([
+      db.lesson.findFirst({
+        where: { id: lessonId, deletedAt: null, course: { institutionId } },
+        select: { id: true, course: { select: { teacherId: true, institutionId: true } } }
+      }),
+      db.user.findFirst({
+        where: { id: String(studentId), institutionId, deletedAt: null },
+        select: { id: true, role: true }
+      })
+    ]);
+    if (!lesson) {
+      return res.status(404).json({ message: 'Lesson not found in authorized institution' });
+    }
+    if (!isPrimaryManager && lesson.course?.teacherId !== requesterId) {
+      return res.status(403).json({ message: 'Forbidden: You do not own this course' });
+    }
+    if (!student) {
+      return res.status(404).json({ message: 'Student not found in authorized institution' });
+    }
 
     let videoProgress = await db.videoProgress.findUnique({
       where: { studentId_lessonId: { studentId, lessonId } }
@@ -564,25 +693,62 @@ export const confirmTeacherCompletion = async (req: AuthRequest, res: Response) 
 export const getStudentVideoAnalytics = async (req: AuthRequest, res: Response) => {
   try {
     const { studentId } = req.params;
+    const { role: requesterRole, userId: requesterId, isPrimaryManager } = getRequesterInfo(req);
+    const institutionId = getAuthorizedInstitutionId(req);
+
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing institution context' });
+    }
+
+    const isStudent = requesterRole === 'ONLINE_STUDENT' || requesterRole === 'CENTER_STUDENT' || requesterRole === 'STUDENT';
+    if (isStudent && studentId !== requesterId) {
+      return res.status(403).json({ message: 'Forbidden: Cannot view another student analytics' });
+    }
+    if (requesterRole === 'PARENT') {
+      const child = await db.user.findFirst({
+        where: { id: studentId, parentId: requesterId, institutionId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!child) return res.status(403).json({ message: 'Forbidden: Student is not linked to this parent' });
+    } else if (!isStudent && requesterRole !== 'TEACHER' && !isPrimaryManager) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+
+    // HIGH-05: Verify target student belongs to authenticated institution and scope lessons to institution/teacher
+    const student = await db.user.findFirst({
+      where: { id: studentId, institutionId, deletedAt: null },
+      select: { id: true }
+    });
+    if (!student) {
+      return res.status(404).json({ message: 'Student not found in authorized institution' });
+    }
+
+    const lessonScope: any = { deletedAt: null, course: { institutionId } };
+    if (requesterRole === 'TEACHER' && !isPrimaryManager) {
+      lessonScope.course.teacherId = requesterId;
+    }
+
     const analytics = await db.videoProgress.findMany({
-      where: { studentId },
+      where: {
+        studentId,
+        lesson: lessonScope
+      },
       include: {
         lesson: {
           select: {
-        id: true,
-        title: true,
-        videoUrl: true,
-        courseId: true,
-        publishedAt: true,
-        course: {
-          select: {
             id: true,
             title: true,
-            status: true,
-            teacherId: true
+            courseId: true,
+            publishedAt: true,
+            course: {
+              select: {
+                id: true,
+                title: true,
+                status: true,
+                teacherId: true
+              }
+            }
           }
-        }
-      }
         },
         riskHistory: {
           orderBy: { detectedAt: 'desc' }
@@ -598,9 +764,12 @@ export const getStudentVideoAnalytics = async (req: AuthRequest, res: Response) 
 
 export const getLessons = async (req: AuthRequest, res: Response) => {
   try {
-    let whereClause: any = {};
-    const { role: requesterRole, userId: requesterId } = getRequesterInfo(req);
-    const isStudent = requesterRole === 'ONLINE_STUDENT' || requesterRole === 'CENTER_STUDENT';
+    let whereClause: any = { deletedAt: null };
+    const { role: requesterRole, userId: requesterId, isPrimaryManager } = getRequesterInfo(req);
+    const isStudent =
+      requesterRole === 'ONLINE_STUDENT' ||
+      requesterRole === 'CENTER_STUDENT' ||
+      requesterRole === 'STUDENT';
     const institutionId = getAuthorizedInstitutionId(req);
 
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -608,7 +777,7 @@ export const getLessons = async (req: AuthRequest, res: Response) => {
     const skip = (page - 1) * limit;
 
     if (requesterRole === 'TEACHER') {
-      whereClause.course = { teacherId: requesterId };
+      whereClause.course = { teacherId: requesterId, deletedAt: null };
       if (institutionId) {
         whereClause.course.OR = [
           { institutionId },
@@ -623,44 +792,70 @@ export const getLessons = async (req: AuthRequest, res: Response) => {
       }
       whereClause.course = {
         enrollments: { some: { studentId: requesterId } },
-        institutionId
+        institutionId,
+        deletedAt: null
       };
-    } else {
+      // CRIT-02: Never return hidden lessons to students
+      whereClause.isPublished = true;
+    } else if (isPrimaryManager) {
       if (!institutionId) {
         return res.json({ data: [], total: 0, page, limit, totalPages: 0 });
       }
-      whereClause.course = { institutionId };
+      whereClause.course = { institutionId, deletedAt: null };
+    } else {
+      // CRIT-02 / HIGH-01: Explicit fail-closed denial for PARENT, ACCOUNTANT, non-PM ADMIN, or unknown roles
+      return res.status(403).json({ message: 'Forbidden: Role is not authorized to list lessons' });
     }
 
-    const lessons = await db.lesson.findMany({
+    const lessons = await (db as any).lesson.findMany({
       where: whereClause,
       skip,
       take: limit,
       select: {
         id: true,
         title: true,
+        order: true,
         videoUrl: true,
+        homeworkVideoUrl: true,
         pdfUrl: true,
+        isPublished: true,
+        scheduledPublishAt: true,
+        prerequisiteAssessmentId: true,
+        prerequisitePassingScore: true,
+        deletedAt: true,
+        activeMediaId: true,
         courseId: true,
         createdAt: true,
         publishedAt: true,
         updatedAt: true,
         course: { select: { title: true } }
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] as any
     });
+
+    let safeLessons = lessons;
+    if (isStudent && requesterId) {
+      const evaluated = await Promise.all(
+        lessons.map(async (l: any) => {
+          const evalRes = await evaluateLessonAccessForStudent(l, requesterId);
+          if (!evalRes.visible || !evalRes.sanitizedLesson) return null;
+          return { ...evalRes.sanitizedLesson, course: l.course };
+        })
+      );
+      safeLessons = evaluated.filter(Boolean);
+    }
     
     const total = await db.lesson.count({ where: whereClause });
     
     res.json({
-      data: lessons,
+      data: safeLessons,
       total,
       page,
       limit,
       totalPages: Math.ceil(total / limit)
     });
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching lessons', error: error.message });
+    res.status(500).json({ message: 'Error fetching lessons' });
   }
 };
 
@@ -675,33 +870,74 @@ function sanitizeQuizzesForStudent(quizzes: any[]): any[] {
 export const getLessonDetails = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const lesson = await db.lesson.findUnique({
+    const { role: requesterRole, userId: requesterId, isPrimaryManager } = getRequesterInfo(req);
+    const isStudent =
+      requesterRole === 'ONLINE_STUDENT' ||
+      requesterRole === 'CENTER_STUDENT' ||
+      requesterRole === 'STUDENT';
+    const isStaff = requesterRole === 'TEACHER' || isPrimaryManager;
+
+    if (!isStudent && !isStaff) {
+      return res.status(403).json({ message: 'Forbidden: Role is not authorized to access lesson details' });
+    }
+
+    const lesson = await (db as any).lesson.findUnique({
       where: { id },
       select: {
         id: true,
         title: true,
+        order: true,
         videoUrl: true,
+        homeworkVideoUrl: true,
         pdfUrl: true,
+        isPublished: true,
+        scheduledPublishAt: true,
+        prerequisiteAssessmentId: true,
+        prerequisitePassingScore: true,
+        deletedAt: true,
+        activeMediaId: true,
         courseId: true,
         createdAt: true,
         publishedAt: true,
         updatedAt: true,
         course: true,
         quizzes: true,
-        progress: req.user?.role?.toUpperCase().includes('STUDENT') ? {
-          where: { studentId: req.user?.userId }
+        progress: isStudent && requesterId ? {
+          where: { studentId: requesterId }
         } : false
       }
     });
-    if (!lesson) return res.status(404).json({ message: 'Lesson not found' });
+    if (!lesson || lesson.deletedAt) return res.status(404).json({ message: 'Lesson not found' });
+
+    const institutionId = getAuthorizedInstitutionId(req);
+    if (lesson.course?.institutionId && (!institutionId || lesson.course.institutionId !== institutionId)) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+    if (requesterRole === 'TEACHER' && lesson.course?.teacherId !== requesterId) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
     
     // Auth check
     const isEnrolled = await checkUserEnrollment(req.user, lesson.courseId);
     if (!isEnrolled) return res.status(403).json({ message: 'Not enrolled in this course' });
     
-    const requesterRole = (req.user?.role || '').toUpperCase();
-    if (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
+    if (!isStaff) {
       lesson.quizzes = sanitizeQuizzesForStudent(lesson.quizzes);
+      // BRD FR-04, FR-05, FR-07: Enforce server-side visibility, scheduled publishing, and prerequisite exam gating
+      const evalResult = await evaluateLessonAccessForStudent(lesson, req.user!.userId);
+      if (evalResult.accessState === 'HIDDEN') {
+        return res.status(403).json({ message: 'Lesson is currently hidden', code: 'LESSON_HIDDEN' });
+      }
+      if (evalResult.accessState === 'SCHEDULED') {
+        return res.status(200).json(evalResult.sanitizedLesson);
+      }
+      if (evalResult.accessState === 'PREREQUISITE_LOCKED') {
+        return res.status(403).json({
+          message: 'Prerequisite assessment must be passed before accessing this lesson',
+          code: 'PREREQUISITE_EXAM_REQUIRED',
+          lesson: evalResult.sanitizedLesson,
+        });
+      }
     }
 
     // Canonical source consistency check for active HLS media
@@ -710,26 +946,45 @@ export const getLessonDetails = async (req: AuthRequest, res: Response) => {
 
     res.json(lesson);
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching lesson details', error: error.message });
+    res.status(500).json({ message: 'Error fetching lesson details' });
   }
 };
 
 export const getCourseDetails = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const requesterRole = (req.user?.role || '').toUpperCase();
-    const requesterId = req.user?.userId;
-    const isStudent = requesterRole === 'ONLINE_STUDENT' || requesterRole === 'CENTER_STUDENT';
+    const { role: requesterRole, userId: requesterId, isPrimaryManager } = getRequesterInfo(req);
+    const isStudent =
+      requesterRole === 'ONLINE_STUDENT' ||
+      requesterRole === 'CENTER_STUDENT' ||
+      requesterRole === 'STUDENT';
+    const isStaff = requesterRole === 'TEACHER' || isPrimaryManager;
 
-    const course = await db.course.findUnique({
+    // HIGH-01: Explicit allowlist — prevent PARENT, ACCOUNTANT, non-PM ADMIN from reading raw course URLs and all students' progress
+    if (!isStudent && !isStaff) {
+      return res.status(403).json({ message: 'Forbidden: Role is not authorized to access course details' });
+    }
+
+    const course = await (db as any).course.findUnique({
       where: { id },
       include: {
         lessons: {
+          where: { deletedAt: null },
+          orderBy: [{ order: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
           select: {
             id: true,
             title: true,
+            order: true,
             videoUrl: true,
+            homeworkVideoUrl: true,
             pdfUrl: true,
+            isPublished: true,
+            scheduledPublishAt: true,
+            prerequisiteAssessmentId: true,
+            prerequisitePassingScore: true,
+            deletedAt: true,
+            activeMediaId: true,
+            activeMedia: { select: { status: true, canonicalSource: true, masterPlaylistKey: true } },
             courseId: true,
             createdAt: true,
             publishedAt: true,
@@ -737,7 +992,7 @@ export const getCourseDetails = async (req: AuthRequest, res: Response) => {
             quizzes: true,
             progress: isStudent && requesterId ? {
               where: { studentId: requesterId }
-            } : true
+            } : false
           }
         },
         teacher: { select: { id: true, name: true, email: true, institutionId: true, branchId: true } },
@@ -784,18 +1039,28 @@ export const getCourseDetails = async (req: AuthRequest, res: Response) => {
       if (!isEnrolled) return res.status(403).json({ message: 'Not enrolled in this course' });
     }
 
-    const totalLessons = course.lessons?.length || 0;
-    let completedLessons = 0;
-
-    const mappedLessons = (course.lessons || []).map((lesson: any) => {
+    const mappedLessonsRaw = await Promise.all((course.lessons || []).map(async (lesson: any) => {
       const studentProgress = Array.isArray(lesson.progress) ? lesson.progress[0] : (lesson.progress || null);
       const isCompleted = !!(
         studentProgress?.watched ||
         studentProgress?.status === 'COMPLETED' ||
         (studentProgress?.progress && studentProgress.progress >= 90)
       );
-      if (isCompleted) {
-        completedLessons++;
+
+      if (isStudent && requesterId) {
+        const evalRes = await evaluateLessonAccessForStudent(lesson, requesterId);
+        if (!evalRes.visible || !evalRes.sanitizedLesson) {
+          return null;
+        }
+        if (evalRes.accessState !== 'AVAILABLE') {
+          return {
+            ...evalRes.sanitizedLesson,
+            hasActiveHls: false,
+            completed: false,
+            progress: null,
+            quizzes: [],
+          };
+        }
       }
 
       const driveFileId = extractDriveFileId(lesson.videoUrl);
@@ -813,14 +1078,19 @@ export const getCourseDetails = async (req: AuthRequest, res: Response) => {
 
       return {
         ...lesson,
+        accessState: 'AVAILABLE',
+        isLocked: false,
         hasActiveHls: isDriveHlsActive || isDirectHls,
         completed: isCompleted,
         progress: studentProgress || null,
-        quizzes: (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER')
+        quizzes: !isStaff
           ? sanitizeQuizzesForStudent(lesson.quizzes)
           : lesson.quizzes
       };
-    });
+    }));
+    const mappedLessons = mappedLessonsRaw.filter(Boolean);
+    const totalLessons = mappedLessons.length;
+    const completedLessons = mappedLessons.filter((l: any) => Boolean(l.completed)).length;
 
     const completionPercentage = totalLessons > 0
       ? Math.min(100, Math.max(0, Math.round((completedLessons / totalLessons) * 100)))
@@ -828,6 +1098,10 @@ export const getCourseDetails = async (req: AuthRequest, res: Response) => {
 
     res.json({
       ...course,
+      _count: {
+        ...(course._count || {}),
+        lessons: totalLessons
+      },
       lessons: mappedLessons,
       totalLessons,
       completedLessons,
@@ -847,6 +1121,10 @@ export const getStudentCourseStats = async (req: AuthRequest, res: Response) => 
   try {
     const studentId = req.user?.userId;
     if (!studentId) return res.status(401).json({ message: 'Unauthorized' });
+    const callerRole = String(req.user?.role || '').toUpperCase();
+    if (!['ONLINE_STUDENT', 'CENTER_STUDENT', 'STUDENT'].includes(callerRole)) {
+      return res.status(403).json({ message: 'Forbidden: Only student accounts can self-enroll in courses' });
+    }
 
     const enrollments = await db.courseEnrollment.findMany({
       where: { studentId },
@@ -954,6 +1232,7 @@ export const createCourse = async (req: AuthRequest, res: Response) => {
     const course = await db.course.create({
       data: {
         title: data.title,
+        order: data.order ?? 0,
         description: data.description,
         category: data.category,
         price: data.price,
@@ -1043,6 +1322,7 @@ export const updateCourse = async (req: AuthRequest, res: Response) => {
       where: { id },
       data: {
         ...(data.title && { title: data.title }),
+        ...(data.order !== undefined && { order: data.order }),
         ...(data.description !== undefined && { description: data.description }),
         ...(data.category !== undefined && { category: data.category }),
         ...(data.price !== undefined && { price: data.price }),
@@ -1096,11 +1376,33 @@ export const createLesson = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Forbidden: You do not own this course' });
     }
 
-    const lesson = await db.lesson.create({
+    // BRD FR-07: Validate prerequisiteAssessmentId belongs to the same institution (fail closed if institutionId missing)
+    if (data.prerequisiteAssessmentId) {
+      if (!course.institutionId) {
+        return res.status(400).json({ message: 'Cannot attach prerequisite assessment to an unscoped course' });
+      }
+      const prereq = await db.assessment.findFirst({
+        where: { id: data.prerequisiteAssessmentId, course: { institutionId: course.institutionId } },
+        select: { id: true },
+      });
+      if (!prereq) {
+        return res.status(400).json({ message: 'Invalid prerequisiteAssessmentId for this institution' });
+      }
+    }
+
+    const lesson = await (db as any).lesson.create({
       data: {
         title: data.title,
-        videoUrl: data.videoUrl,
-        pdfUrl: data.fileUrl, // mapped from fileUrl in schema
+        order: data.order ?? 0,
+        videoUrl: data.videoUrl ?? null,
+        homeworkVideoUrl: data.homeworkVideoUrl ?? null,
+        pdfUrl: data.pdfUrl ?? data.fileUrl ?? null,
+        isPublished: data.isPublished ?? true,
+        scheduledPublishAt: data.scheduledPublishAt ? new Date(data.scheduledPublishAt) : null,
+        prerequisiteAssessmentId: data.prerequisiteAssessmentId ?? null,
+        prerequisitePassingScore: data.prerequisitePassingScore !== undefined && data.prerequisitePassingScore !== null
+          ? Number(data.prerequisitePassingScore).toFixed(2)
+          : null,
         courseId: data.courseId,
         ...(data.quizzes && data.quizzes.length > 0 && {
           quizzes: {
@@ -1128,10 +1430,29 @@ export const createLesson = async (req: AuthRequest, res: Response) => {
       }
     }
 
-    io.to(`course:${lesson.courseId}`).emit('lesson_created', lesson);
+    // BRD Link Security & HIGH-06: NEVER leak protected URLs or hidden/future-scheduled lesson existence over Socket.IO or push notifications
+    const isFutureScheduled = Boolean(lesson.scheduledPublishAt && new Date(lesson.scheduledPublishAt).getTime() > Date.now());
+    const isRestrictedForStudents =
+      lesson.isPublished === false ||
+      isFutureScheduled ||
+      Boolean(lesson.prerequisiteAssessmentId);
+    if (lesson.isPublished !== false) {
+      io.to(`course:${lesson.courseId}`).emit('lesson_created', isRestrictedForStudents
+        ? { id: lesson.id, title: lesson.title, order: lesson.order, courseId: lesson.courseId, scheduledPublishAt: lesson.scheduledPublishAt }
+        : {
+            id: lesson.id,
+            title: lesson.title,
+            order: lesson.order,
+            courseId: lesson.courseId,
+            isPublished: lesson.isPublished,
+            scheduledPublishAt: lesson.scheduledPublishAt,
+          });
+    }
     
-    const { notifyCourseStudents } = await import('../utils/notification.helper.js');
-    await notifyCourseStudents(lesson.courseId, 'درس جديد', `تمت إضافة درس جديد: ${lesson.title}`);
+    if (lesson.isPublished !== false && !isFutureScheduled) {
+      const { notifyCourseStudents } = await import('../utils/notification.helper.js');
+      await notifyCourseStudents(lesson.courseId, 'درس جديد', `تمت إضافة درس جديد: ${lesson.title}`);
+    }
 
     res.status(201).json(lesson);
   } catch (error: any) {
@@ -1167,12 +1488,46 @@ export const updateLesson = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Forbidden: You do not own this lesson' });
     }
 
-    const updatedLesson = await db.lesson.update({
+    // HIGH-04: Validate prerequisiteAssessmentId belongs to the same institution during update as well
+    if (data.prerequisiteAssessmentId) {
+      if (!lesson.course?.institutionId) {
+        return res.status(400).json({ message: 'Cannot attach prerequisite assessment to an unscoped course' });
+      }
+      const prereq = await db.assessment.findFirst({
+        where: { id: data.prerequisiteAssessmentId, course: { institutionId: lesson.course.institutionId } },
+        select: { id: true },
+      });
+      if (!prereq) {
+        return res.status(400).json({ message: 'Invalid prerequisiteAssessmentId for this institution' });
+      }
+    }
+
+    // LOW-04 / MED-05: Validate quiz ownership BEFORE writing any scalar lesson fields so unauthorized quiz IDs never cause partial persistence
+    let existingQuizzesForUpdate: any[] = [];
+    if (data.quizzes) {
+      existingQuizzesForUpdate = await db.lessonQuiz.findMany({ where: { lessonId: id } });
+      const existingQuizIdSet = new Set(existingQuizzesForUpdate.map(q => q.id));
+      for (const q of data.quizzes) {
+        if (q.id && !existingQuizIdSet.has(q.id)) {
+          return res.status(403).json({ message: 'Forbidden: Quiz does not belong to this lesson' });
+        }
+      }
+    }
+
+    const updatedLesson = await (db as any).lesson.update({
       where: { id },
       data: {
         ...(data.title && { title: data.title }),
+        ...(data.order !== undefined && { order: data.order }),
         ...(data.videoUrl !== undefined && { videoUrl: data.videoUrl }),
-        ...(data.fileUrl !== undefined && { pdfUrl: data.fileUrl })
+        ...(data.homeworkVideoUrl !== undefined && { homeworkVideoUrl: data.homeworkVideoUrl }),
+        ...(data.pdfUrl !== undefined ? { pdfUrl: data.pdfUrl } : (data.fileUrl !== undefined && { pdfUrl: data.fileUrl })),
+        ...(data.isPublished !== undefined && { isPublished: data.isPublished }),
+        ...(data.scheduledPublishAt !== undefined && { scheduledPublishAt: data.scheduledPublishAt ? new Date(data.scheduledPublishAt) : null }),
+        ...(data.prerequisiteAssessmentId !== undefined && { prerequisiteAssessmentId: data.prerequisiteAssessmentId }),
+        ...(data.prerequisitePassingScore !== undefined && {
+          prerequisitePassingScore: data.prerequisitePassingScore !== null ? Number(data.prerequisitePassingScore).toFixed(2) : null,
+        }),
       }
     });
 
@@ -1197,14 +1552,13 @@ export const updateLesson = async (req: AuthRequest, res: Response) => {
     }
 
     if (data.quizzes) {
-      const existingQuizzes = await db.lessonQuiz.findMany({ where: { lessonId: id } });
+      const existingQuizzes = existingQuizzesForUpdate;
       const newQuizIds = data.quizzes.filter(q => q.id).map(q => q.id);
-      
       const quizzesToDelete = existingQuizzes.filter(q => !newQuizIds.includes(q.id));
       
       if (quizzesToDelete.length > 0) {
         await db.lessonQuiz.deleteMany({
-          where: { id: { in: quizzesToDelete.map(q => q.id) } }
+          where: { id: { in: quizzesToDelete.map(q => q.id) }, lessonId: id }
         });
       }
       
@@ -1414,9 +1768,13 @@ export const deleteLesson = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
-    await db.lesson.delete({ where: { id } });
+    // MED-08: Soft-delete lesson to preserve historical CenterHomeworkRecord entries instead of cascading delete
+    await (db as any).lesson.update({
+      where: { id },
+      data: { deletedAt: new Date(), isPublished: false }
+    });
     io.to(`course:${lesson.courseId}`).emit('lesson_deleted', id);
-    res.json({ message: 'Lesson deleted successfully' });
+    res.json({ message: 'Lesson archived successfully' });
   } catch (error: any) {
     res.status(500).json({ message: 'Error deleting lesson', error: error.message });
   }
@@ -1781,19 +2139,51 @@ function normalizeRangeHeader(clientRange?: string, chunkSize: number = 2 * 1024
 export const generateLessonVideoTicket = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const lesson = await db.lesson.findUnique({
+    const { role: requesterRole, userId: requesterId, isPrimaryManager } = getRequesterInfo(req);
+    const isStaff = requesterRole === 'TEACHER' || isPrimaryManager;
+    const institutionId = getAuthorizedInstitutionId(req);
+
+    const lesson = await (db as any).lesson.findUnique({
       where: { id },
-      select: { id: true, courseId: true }
+      select: {
+        id: true,
+        title: true,
+        order: true,
+        courseId: true,
+        videoUrl: true,
+        homeworkVideoUrl: true,
+        pdfUrl: true,
+        isPublished: true,
+        scheduledPublishAt: true,
+        prerequisiteAssessmentId: true,
+        prerequisitePassingScore: true,
+        deletedAt: true,
+        course: { select: { institutionId: true, teacherId: true } }
+      }
     });
 
-    if (!lesson) {
+    if (!lesson || lesson.deletedAt) {
       return res.status(404).json({ message: 'Lesson not found' });
+    }
+    if (lesson.course?.institutionId && (!institutionId || lesson.course.institutionId !== institutionId)) {
+      return res.status(403).json({ message: 'Forbidden' });
     }
 
     // Check enrollment
     const isEnrolled = await checkUserEnrollment(req.user, lesson.courseId);
     if (!isEnrolled) {
       return res.status(403).json({ message: 'Not enrolled in this course' });
+    }
+
+    // CRIT-03: Never issue a video ticket for hidden, scheduled, or prerequisite-locked lessons to non-staff
+    if (!isStaff || (requesterRole === 'TEACHER' && lesson.course?.teacherId !== requesterId)) {
+      const evalRes = await evaluateLessonAccessForStudent(lesson, requesterId);
+      if (evalRes.accessState !== 'AVAILABLE') {
+        return res.status(403).json({
+          message: 'Lesson video is not currently available',
+          code: evalRes.accessState === 'PREREQUISITE_LOCKED' ? 'PREREQUISITE_EXAM_REQUIRED' : `LESSON_${evalRes.accessState}`,
+        });
+      }
     }
 
     const userId = req.user?.userId || (req.user as any)?.id;
@@ -1807,7 +2197,7 @@ export const generateLessonVideoTicket = async (req: AuthRequest, res: Response)
 
     res.json({ ticket });
   } catch (error: any) {
-    res.status(500).json({ message: 'Error generating video ticket', error: error.message });
+    res.status(500).json({ message: 'Error generating video ticket' });
   }
 };
 
@@ -1815,24 +2205,60 @@ export const streamLessonVideo = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
 
-    // Explicit ticket lesson scope verification at media boundary
-    if ((req.user as any)?.purpose === 'video-stream' && (req.user as any).lessonId !== id) {
+    // Phase 1.8 (SEC-04): defense-in-depth — media endpoints REQUIRE a verified video-stream ticket
+    // (set only by verifyToken's ticket branch) scoped to exactly this lesson. Ordinary API JWTs are rejected.
+    if ((req.user as any)?.purpose !== 'video-stream') {
+      return res.status(401).json({ message: 'A valid video stream ticket is required', code: 'VIDEO_TICKET_REQUIRED' });
+    }
+    if ((req.user as any).lessonId !== id) {
       return res.status(403).json({ message: 'Forbidden: Ticket is not valid for this lesson' });
     }
 
-    const lesson = await db.lesson.findUnique({
+    const { role: requesterRole, userId: requesterId, isPrimaryManager } = getRequesterInfo(req);
+    const isStaff = requesterRole === 'TEACHER' || isPrimaryManager;
+    const institutionId = getAuthorizedInstitutionId(req);
+
+    const lesson = await (db as any).lesson.findUnique({
       where: { id },
-      select: { id: true, courseId: true, videoUrl: true }
+      select: {
+        id: true,
+        title: true,
+        order: true,
+        courseId: true,
+        videoUrl: true,
+        homeworkVideoUrl: true,
+        pdfUrl: true,
+        isPublished: true,
+        scheduledPublishAt: true,
+        prerequisiteAssessmentId: true,
+        prerequisitePassingScore: true,
+        deletedAt: true,
+        course: { select: { institutionId: true, teacherId: true } }
+      }
     });
 
-    if (!lesson) {
+    if (!lesson || lesson.deletedAt) {
       return res.status(404).json({ message: 'Lesson not found' });
+    }
+    if (lesson.course?.institutionId && (!institutionId || lesson.course.institutionId !== institutionId)) {
+      return res.status(403).json({ message: 'Forbidden' });
     }
 
     // Check enrollment
     const isEnrolled = await checkUserEnrollment(req.user, lesson.courseId);
     if (!isEnrolled) {
       return res.status(403).json({ message: 'Not enrolled in this course' });
+    }
+
+    // CRIT-03: Enforce FR-04/FR-05/FR-07 live on stream endpoint (blocks tickets minted before unpublish)
+    if (!isStaff || (requesterRole === 'TEACHER' && lesson.course?.teacherId !== requesterId)) {
+      const evalRes = await evaluateLessonAccessForStudent(lesson, requesterId);
+      if (evalRes.accessState !== 'AVAILABLE') {
+        return res.status(403).json({
+          message: 'Lesson video is not currently available',
+          code: evalRes.accessState === 'PREREQUISITE_LOCKED' ? 'PREREQUISITE_EXAM_REQUIRED' : `LESSON_${evalRes.accessState}`,
+        });
+      }
     }
 
     if (!lesson.videoUrl) {
@@ -1895,8 +2321,11 @@ export const streamLessonVideo = async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    // Direct / Hosted / Cloudflare R2 / Upload video
-    return res.redirect(lesson.videoUrl);
+    // HIGH-02: Validate safe https/http URL before redirecting to prevent javascript:/data: or open-redirect injection
+    if (!isSafeContentUrl(lesson.videoUrl) || !/^https?:\/\//i.test(lesson.videoUrl.trim())) {
+      return res.status(400).json({ message: 'Invalid or unsupported video URL' });
+    }
+    return res.redirect(lesson.videoUrl.trim());
   } catch (error: any) {
     console.error('streamLessonVideo Error:', error);
     if (!res.headersSent) {
@@ -1996,8 +2425,12 @@ export const streamLessonHls = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
 
-    // Explicit ticket lesson scope verification at media boundary
-    if ((req.user as any)?.purpose === 'video-stream' && (req.user as any).lessonId !== id) {
+    // Phase 1.8 (SEC-04): defense-in-depth — media endpoints REQUIRE a verified video-stream ticket
+    // (set only by verifyToken's ticket branch) scoped to exactly this lesson. Ordinary API JWTs are rejected.
+    if ((req.user as any)?.purpose !== 'video-stream') {
+      return res.status(401).json({ message: 'A valid video stream ticket is required', code: 'VIDEO_TICKET_REQUIRED' });
+    }
+    if ((req.user as any).lessonId !== id) {
       return res.status(403).json({ message: 'Forbidden: Ticket is not valid for this lesson' });
     }
 
@@ -2014,12 +2447,25 @@ export const streamLessonHls = async (req: AuthRequest, res: Response) => {
     }
 
     // 1. Fetch lesson
+    const { role: requesterRole, userId: requesterId, isPrimaryManager } = getRequesterInfo(req);
+    const isStaff = requesterRole === 'TEACHER' || isPrimaryManager;
+    const institutionId = getAuthorizedInstitutionId(req);
+
     const lesson = await (db as any).lesson.findUnique({
       where: { id },
       select: {
         id: true,
         title: true,
+        order: true,
         videoUrl: true,
+        homeworkVideoUrl: true,
+        pdfUrl: true,
+        isPublished: true,
+        scheduledPublishAt: true,
+        prerequisiteAssessmentId: true,
+        prerequisitePassingScore: true,
+        deletedAt: true,
+        activeMediaId: true,
         courseId: true,
         publishedAt: true,
         course: {
@@ -2027,14 +2473,18 @@ export const streamLessonHls = async (req: AuthRequest, res: Response) => {
             id: true,
             title: true,
             status: true,
-            teacherId: true
+            teacherId: true,
+            institutionId: true
           }
         }
       }
     });
 
-    if (!lesson) {
+    if (!lesson || lesson.deletedAt) {
       return res.status(404).json({ message: 'Lesson not found' });
+    }
+    if (lesson.course?.institutionId && (!institutionId || lesson.course.institutionId !== institutionId)) {
+      return res.status(403).json({ message: 'Forbidden' });
     }
 
     // 2. Strict authorization check BEFORE checking storage or resolving HLS
@@ -2042,6 +2492,17 @@ export const streamLessonHls = async (req: AuthRequest, res: Response) => {
     const isEnrolled = await checkUserEnrollment(req.user, lesson.courseId);
     if (!isEnrolled) {
       return res.status(403).json({ message: 'Not enrolled in this course' });
+    }
+
+    // CRIT-03: Enforce FR-04/FR-05/FR-07 live on HLS parent and child resources
+    if (!isStaff || (requesterRole === 'TEACHER' && lesson.course?.teacherId !== requesterId)) {
+      const evalRes = await evaluateLessonAccessForStudent(lesson, requesterId);
+      if (evalRes.accessState !== 'AVAILABLE') {
+        return res.status(403).json({
+          message: 'Lesson HLS stream is not currently available',
+          code: evalRes.accessState === 'PREREQUISITE_LOCKED' ? 'PREREQUISITE_EXAM_REQUIRED' : `LESSON_${evalRes.accessState}`,
+        });
+      }
     }
 
     // 3. Resolve HLS master key from lesson (passing lesson object for source-consistency validation)

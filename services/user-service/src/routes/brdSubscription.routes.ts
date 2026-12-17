@@ -196,6 +196,7 @@ router.get(
 
 router.get(
   '/receipts/:id',
+  checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN', 'TEACHER', 'ONLINE_STUDENT', 'CENTER_STUDENT', 'STUDENT', 'PARENT']),
   BrdSubscriptionController.getReceiptById
 );
 

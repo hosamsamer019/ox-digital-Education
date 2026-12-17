@@ -26,6 +26,8 @@ import CashboxPage from '../primary-manager/CashboxPage';
 import ReceiptsPage from '../accountant/ReceiptsManagementPage';
 import FinancialPolicyPage from '../primary-manager/FinancialPolicyPage';
 import ManagerAccountsPage from '../primary-manager/ManagerAccountsPage';
+import TeacherBrdContentManagerPage from '../teacher/TeacherBrdContentManagerPage';
+import TeacherCenterTrackingPage from '../teacher/TeacherCenterTrackingPage';
 
 export const adminMenuItems: MenuItem[] = [
   { path: '/admin/home', icon: Home, label: 'لوحة القيادة الموحدة', labelKey: 'adminMenuHome' },
@@ -39,6 +41,8 @@ export const adminMenuItems: MenuItem[] = [
   { path: '/admin/students', icon: Users, label: 'إدارة الطلاب', labelKey: 'adminMenuStudents' },
   { path: '/admin/users', icon: Shield, label: 'إدارة المستخدمين', labelKey: 'adminMenuUsers' },
   { path: '/admin/courses', icon: BookOpen, label: 'إدارة الدورات', labelKey: 'courses' },
+  { path: '/admin/brd-content', icon: BookOpen, label: 'مكتبة الفيديو والترتيب', labelKey: 'adminMenuBrdContent' },
+  { path: '/admin/center-tracking', icon: ClipboardCheck, label: 'واجبات وامتحانات السنتر', labelKey: 'adminMenuCenterTracking' },
   { path: '/admin/exams', icon: ClipboardCheck, label: 'الامتحانات', labelKey: 'exams' },
   { path: '/admin/homework', icon: FileText, label: 'الواجبات', labelKey: 'homework' },
   { path: '/admin/chatbot', icon: MessageCircle, label: 'المساعد الذكي', labelKey: 'aiTools' },
@@ -80,6 +84,8 @@ export default function AdminDashboard() {
         <Route path="/users" element={<AdminUsersPage />} />
         <Route path="/students" element={<StudentsPage />} />
         <Route path="/courses" element={<CoursesManagementPage />} />
+        <Route path="/brd-content" element={<TeacherBrdContentManagerPage />} />
+        <Route path="/center-tracking" element={<TeacherCenterTrackingPage />} />
         <Route path="/exams" element={<ExamsManagementPage />} />
         <Route path="/homework" element={<HomeworkManagementPage />} />
         <Route path="/chatbot" element={<ChatbotManagementPage />} />

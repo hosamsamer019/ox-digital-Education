@@ -139,28 +139,43 @@ export const getStudentPendingHomeworkCount = async (req: AuthRequest, res: Resp
 
 export const getAllHomeworks = async (req: AuthRequest, res: Response) => {
   try {
-    let whereClause: any = {};
     const requesterRole = (req.user?.role || '').toUpperCase();
     const requesterId = req.user?.userId || (req.user as any)?.id;
-    if (requesterRole === 'TEACHER') {
-      whereClause = { course: { teacherId: requesterId } };
+    const rawInstId = (req as any).tenantContext?.institutionId ?? (req.user as any)?.institutionId;
+    const institutionId = typeof rawInstId === 'string' ? rawInstId.trim() : '';
+    if (!institutionId) {
+      return res.status(403).json({
+        message: 'Forbidden: Missing authoritative institution context',
+        code: 'TENANT_CONTEXT_MISSING'
+      });
+    }
+
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+    let whereClause: any;
+    if (isPrimaryManager) {
+      whereClause = { course: { institutionId } };
+    } else if (requesterRole === 'TEACHER') {
+      whereClause = { course: { teacherId: requesterId, institutionId } };
     } else if (requesterRole.includes('STUDENT')) {
       if (!requesterId) {
         return res.status(401).json({ message: 'Unauthorized' });
       }
-      const rawInstId = (req as any).tenantContext?.institutionId ?? (req.user as any)?.institutionId;
-      const studentInstId = typeof rawInstId === 'string' ? rawInstId.trim() : '';
-      if (!studentInstId) {
-        return res.status(403).json({
-          message: 'Forbidden: Student account requires an active institution context',
-          code: 'TENANT_CONTEXT_MISSING'
-        });
-      }
-      whereClause = buildStudentHomeworkWhere(requesterId, studentInstId);
+      whereClause = buildStudentHomeworkWhere(requesterId, institutionId);
+    } else if (requesterRole === 'PARENT') {
+      whereClause = {
+        course: {
+          institutionId,
+          enrollments: {
+            some: { student: { parentId: requesterId, institutionId } }
+          }
+        }
+      };
+    } else {
+      return res.status(403).json({ message: 'Forbidden: Unauthorized role for homework access' });
     }
 
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
-    const limit = Math.max(1, parseInt(req.query.limit as string) || 10);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
     const skip = (page - 1) * limit;
 
     const homeworks = await db.homework.findMany({
@@ -245,19 +260,25 @@ export const getAllHomeworks = async (req: AuthRequest, res: Response) => {
 export const getHomeworksByCourse = async (req: AuthRequest, res: Response) => {
   try {
     const { courseId } = req.params;
+    const rawInstId = (req as any).tenantContext?.institutionId ?? (req.user as any)?.institutionId;
+    const institutionId = typeof rawInstId === 'string' ? rawInstId.trim() : '';
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
     
     const isEnrolled = await checkUserEnrollment(req.user, courseId);
     if (!isEnrolled) return res.status(403).json({ message: 'Not enrolled in this course' });
 
     const homeworks = await db.homework.findMany({
-      where: { courseId },
+      where: { courseId, course: { institutionId } },
       include: {
         _count: { select: { submissions: true } }
       }
     });
 
     const requesterRole = (req.user?.role || '').toUpperCase();
-    if (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
+    const isStaff = (requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true) || requesterRole === 'TEACHER';
+    if (!isStaff) {
       homeworks.forEach(hw => {
         hw.questions = sanitizeQuestionsForStudent(hw.questions as any) as any;
       });
@@ -265,27 +286,55 @@ export const getHomeworksByCourse = async (req: AuthRequest, res: Response) => {
 
     res.json(homeworks);
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching homeworks', error: error.message });
+    res.status(500).json({ message: 'Error fetching homeworks' });
   }
 };
 
 export const getHomeworkDetails = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
+    const requesterRole = (req.user?.role || '').toUpperCase();
+    const requesterId = req.user?.userId;
+    const rawInstId = (req as any).tenantContext?.institutionId ?? (req.user as any)?.institutionId;
+    const institutionId = typeof rawInstId === 'string' ? rawInstId.trim() : '';
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
+    const isStaff = isPrimaryManager || requesterRole === 'TEACHER';
+
+    // SEC-02: Scope submissions strictly by role — NEVER expose other students' submissions to students/parents
+    const submissionFilter: any = isStaff
+      ? true
+      : requesterRole === 'PARENT'
+        ? { where: { student: { parentId: requesterId, institutionId } } }
+        : { where: { studentId: requesterId } };
+
     const homework = await db.homework.findUnique({
       where: { id },
-      include: { submissions: true }
+      include: {
+        course: { select: { id: true, teacherId: true, institutionId: true } },
+        submissions: submissionFilter
+      }
     });
     if (!homework) return res.status(404).json({ message: 'Homework not found' });
+    if (!homework.course || homework.course.institutionId !== institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution homework access denied' });
+    }
+    if (requesterRole === 'TEACHER' && homework.course.teacherId !== requesterId) {
+      return res.status(403).json({ message: 'Forbidden: You do not own this course' });
+    }
 
-    const isEnrolled = await checkUserEnrollment(req.user, homework.courseId);
-    if (!isEnrolled) return res.status(403).json({ message: 'Not enrolled in this course' });
+    if (!isStaff) {
+      const isEnrolled = await checkUserEnrollment(req.user, homework.courseId);
+      if (!isEnrolled) return res.status(403).json({ message: 'Not enrolled in this course' });
+    }
 
-    if (homework.lessonId && req.user?.role?.toUpperCase().includes('STUDENT')) {
+    if (homework.lessonId && requesterRole.includes('STUDENT')) {
       const progress = await db.videoProgress.findUnique({
         where: {
           studentId_lessonId: {
-            studentId: req.user.userId,
+            studentId: requesterId!,
             lessonId: homework.lessonId
           }
         }
@@ -296,14 +345,13 @@ export const getHomeworkDetails = async (req: AuthRequest, res: Response) => {
       }
     }
 
-    const requesterRole = (req.user?.role || '').toUpperCase();
-    if (requesterRole !== 'ADMIN' && requesterRole !== 'TEACHER') {
+    if (!isStaff) {
       homework.questions = sanitizeQuestionsForStudent(homework.questions as any) as any;
     }
 
     res.json(homework);
   } catch (error: any) {
-    res.status(500).json({ message: 'Error fetching homework details', error: error.message });
+    res.status(500).json({ message: 'Error fetching homework details' });
   }
 };
 
@@ -342,15 +390,24 @@ export const createHomework = async (req: AuthRequest, res: Response) => {
   try {
     const requesterRole = (req.user?.role || '').toUpperCase();
     const requesterId = req.user?.userId;
+    const rawInstId = (req as any).tenantContext?.institutionId ?? (req.user as any)?.institutionId;
+    const institutionId = typeof rawInstId === 'string' ? rawInstId.trim() : '';
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
 
     const validatedData = createHomeworkSchema.parse(req.body);
     const { title, courseId, questions, lessonId, type, openAt, closeAt } = validatedData;
     
     const course = await db.course.findUnique({ where: { id: courseId } });
     if (!course) return res.status(404).json({ message: 'Course not found' });
+    if (course.institutionId !== institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution homework creation is prohibited' });
+    }
 
-    if (requesterRole !== 'ADMIN') {
-      if (course.teacherId !== requesterId) {
+    if (!isPrimaryManager) {
+      if (requesterRole !== 'TEACHER' || course.teacherId !== requesterId) {
         return res.status(403).json({ message: 'Forbidden: You do not own this course' });
       }
     }
@@ -387,7 +444,11 @@ export const createHomework = async (req: AuthRequest, res: Response) => {
       await linkQuestionAssetsToAssessment(homework.id, homework.questions as any[]);
     }
 
-    io.to(`course:${courseId}`).emit('homework_assigned', homework);
+    // SEC-02: Never broadcast unsanitized answer keys over Socket.IO course rooms
+    io.to(`course:${courseId}`).emit('homework_assigned', {
+      ...homework,
+      questions: sanitizeQuestionsForStudent(homework.questions as any)
+    });
 
     // Notify enrolled students and their parents
     const { notifyCourseStudents } = await import('../utils/notification.helper.js');
@@ -435,19 +496,24 @@ export const updateHomework = async (req: AuthRequest, res: Response) => {
     const { id } = req.params;
     const requesterRole = (req.user?.role || '').toUpperCase();
     const requesterId = req.user?.userId;
+    const rawInstId = (req as any).tenantContext?.institutionId ?? (req.user as any)?.institutionId;
+    const institutionId = typeof rawInstId === 'string' ? rawInstId.trim() : '';
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
 
     const validatedData = updateHomeworkSchema.parse(req.body);
     const { title, questions, lessonId, type, openAt, closeAt } = validatedData;
     
-    const homework = await db.homework.findUnique({ where: { id } });
+    const homework = await db.homework.findUnique({ where: { id }, include: { course: true } });
     if (!homework) return res.status(404).json({ message: 'Homework not found' });
+    if (!homework.course || homework.course.institutionId !== institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution homework update is prohibited' });
+    }
 
-    if (requesterRole !== 'ADMIN') {
-      const course = await db.course.findUnique({ where: { id: homework.courseId } });
-      if (!course) return res.status(404).json({ message: 'Course not found' });
-      if (course.teacherId !== requesterId) {
-        return res.status(403).json({ message: 'Forbidden: You do not own this course' });
-      }
+    if (!isPrimaryManager && (requesterRole !== 'TEACHER' || homework.course.teacherId !== requesterId)) {
+      return res.status(403).json({ message: 'Forbidden: You do not own this course' });
     }
 
     const updatedHomework = await db.homework.update({
@@ -642,7 +708,8 @@ export const submitHomework = async (req: AuthRequest, res: Response) => {
       calculatedGrade = (correctCount / questions.length) * 100;
     }
 
-    const gradeToSave = questions.length > 0 ? calculatedGrade : (clientGrade || 0);
+    // SEC-02: NEVER trust client-submitted `grade` — non-MCQ submissions await teacher grading (null)
+    const gradeToSave = questions.length > 0 ? calculatedGrade : null;
 
     const submission = await db.submission.create({
       data: {
@@ -658,26 +725,24 @@ export const submitHomework = async (req: AuthRequest, res: Response) => {
     const { notifyTeacher } = await import('../utils/notification.helper.js');
     await notifyTeacher(homework.courseId, 'تسليم واجب', `قام الطالب بتسليم واجب: ${homework.title}`);
     
-    // The previous implementation sent a notification to the student, we'll keep that but also we could notify parent. 
-    // Wait, the Student sees the score instantly, notifying the Parent of the score is better!
     const student = await db.user.findUnique({ where: { id: userId } });
+    const scoreDisplay = gradeToSave !== null ? `${gradeToSave}%` : 'قيد التقييم';
     if (student?.parentId) {
       await db.notification.create({
         data: {
           userId: student.parentId,
-          title: 'إشعار لولي الأمر: تم تصحيح الواجب',
-          message: `تم تقييم أداء طالبك في ${homework.title} وحصل على ${calculatedGrade || clientGrade || 0}%`,
+          title: 'إشعار لولي الأمر: تم استلام الواجب',
+          message: `تم تسليم واجب ${homework.title} (${scoreDisplay})`,
           type: 'success'
         }
       });
     }
 
-    // Keep student notification
     await db.notification.create({
       data: {
         userId: userId,
-        title: 'تم تصحيح الواجب',
-        message: `تم تقييم أدائك في ${homework.title} وحصلت على ${calculatedGrade || clientGrade || 0}%`,
+        title: 'تم استلام الواجب',
+        message: `تم تسليم واجب ${homework.title} (${scoreDisplay})`,
         type: 'success'
       }
     });
@@ -697,6 +762,12 @@ export const deleteHomework = async (req: AuthRequest, res: Response) => {
     const { id } = req.params;
     const requesterRole = (req.user?.role || '').toUpperCase();
     const requesterId = req.user?.userId;
+    const rawInstId = (req as any).tenantContext?.institutionId ?? (req.user as any)?.institutionId;
+    const institutionId = typeof rawInstId === 'string' ? rawInstId.trim() : '';
+    if (!institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Missing authoritative institution context' });
+    }
+    const isPrimaryManager = requesterRole === 'ADMIN' && req.user?.isPrimaryManager === true;
 
     const homework = await db.homework.findUnique({
       where: { id },
@@ -706,8 +777,11 @@ export const deleteHomework = async (req: AuthRequest, res: Response) => {
     if (!homework) {
       return res.status(404).json({ message: 'Homework not found' });
     }
+    if (!homework.course || homework.course.institutionId !== institutionId) {
+      return res.status(403).json({ message: 'Forbidden: Cross-institution homework deletion is prohibited' });
+    }
 
-    if (requesterRole !== 'ADMIN' && homework.course.teacherId !== requesterId) {
+    if (!isPrimaryManager && (requesterRole !== 'TEACHER' || homework.course.teacherId !== requesterId)) {
       return res.status(403).json({ message: 'Insufficient permissions to delete this homework' });
     }
 

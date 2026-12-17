@@ -1,0 +1,11 @@
+# Implementation Changelog (BRD FR-01..FR-09)
+
+**Zero financial models, zero Phase 2A schema items, zero production configs, and zero Git history were modified.**
+
+| File | Change Type | Reason | Risk Assessment |
+|---|---|---|---|
+| `packages/database/prisma/schema.prisma` | Modified (Non-financial BRD fields/models only) | Added `Course.order`, `Lesson.{order, homeworkVideoUrl, isPublished, scheduledPublishAt, prerequisiteAssessmentId, prerequisitePassingScore}`, `CenterHomeworkStatus`, `CenterHomeworkRecord`, `OfflineCenterExam`, `OfflineCenterExamGrade`, and `User` back-relations. | **LOW** — strictly additive with safe backward-compatible defaults (`order @default(0)`, `isPublished @default(true)`). Zero financial tables touched. Pushed ONLY to disposable `ox_digital_disposable_p112` (`5436`) after `pg_dump` backup. |
+| `services/course-service/src/controllers/brdEducation.controller.ts` | Created | Implements `evaluateLessonAccessForStudent`, `formatCairoDateTime`, `reorderCourses`, `reorderLessons`, `getCategorizedVideoLibrary`, `toggleLessonPublish`, `previewLessonVideo`, `recordCenterHomework`, `listCenterHomework`, `createOfflineExam`, `recordOfflineExamGrades`, `getStudentOfflineRecords`. | **LOW** — self-contained controller enforcing institution isolation, role allowlists, server-side time, and exact decimal score bounds. |
+| `services/course-service/src/routes/course.routes.ts` | Modified | Mounted all 12 new BRD endpoints before `/:id` catch-all with `verifyToken` + `checkRole` middleware. | **LOW** — no existing route paths altered. |
+| `services/course-service/src/controllers/course.controller.ts` | Modified | Extended course/lesson Zod schemas & create/update handlers for BRD fields; enforced deterministic `orderBy: [{ order: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }]`; applied `evaluateLessonAccessForStudent` in `getLessonDetails` & `getCourseDetails`; sanitized Socket.IO `lesson_created` payload to prevent URL leaks. | **LOW** — preserves all existing enrollment, payment, and tenant guards; verified by 38/38 Vitest + 8/8 real-Postgres E2E. |
+| `services/course-service/brd_fr01_fr09_acceptance.test.ts` | Created | Automated Vitest acceptance suite covering `AC-01`..`AC-08`, link leakage prevention, boundary scores, and role restrictions (6/6 PASS). | **NONE** — test-only. |

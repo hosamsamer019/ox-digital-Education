@@ -146,8 +146,20 @@ export const updateFinancialAccessPolicy = async (req: AuthRequest, res: Respons
         }
       });
 
-      // 3. Process Per-Branch Overrides if in PER_BRANCH mode
+      // 3. Process Per-Branch Overrides if in PER_BRANCH mode (verify every branch belongs to institutionId)
       if (newMode === 'PER_BRANCH' && Array.isArray(branchOverrides)) {
+        const overrideBranchIds = branchOverrides.map((o: any) => o.branchId).filter(Boolean);
+        if (overrideBranchIds.length > 0) {
+          const validBranches = await tx.branch.findMany({
+            where: { id: { in: overrideBranchIds }, institutionId: institutionId as string },
+            select: { id: true }
+          });
+          const validSet = new Set(validBranches.map(b => b.id));
+          const invalidId = overrideBranchIds.find((bid: string) => !validSet.has(bid));
+          if (invalidId) {
+            throw new Error(`Forbidden: Override branch '${invalidId}' does not belong to your institution`);
+          }
+        }
         for (const override of branchOverrides) {
           if (!override.branchId) continue;
           const bDays = Math.max(0, Math.min(60, Number(override.gracePeriodDays || newDays)));
@@ -214,11 +226,54 @@ export const getFinancialRestrictionsList = async (req: AuthRequest, res: Respon
       return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
     }
 
+    const userRole = (req.user?.role || '').toUpperCase();
+    let scopedBranchId: string | undefined;
+
+    if (userRole === 'ACCOUNTANT') {
+      const accountantBranchId = req.user?.branchId;
+      if (!accountantBranchId) {
+        return res.status(403).json({
+          success: false,
+          error: 'ACCOUNTANT_BRANCH_UNASSIGNED',
+          message: 'Forbidden: Accountant is not assigned to any branch.'
+        });
+      }
+      const requestedBranchId = req.query.branchId as string | undefined;
+      if (requestedBranchId && requestedBranchId !== accountantBranchId) {
+        return res.status(403).json({
+          success: false,
+          error: 'CROSS_BRANCH_ACCESS_DENIED',
+          message: 'Forbidden: Accountants cannot view financial restrictions for other branches.'
+        });
+      }
+      scopedBranchId = accountantBranchId;
+    } else if (!isAuthorizedPrimaryManager(req.user)) {
+      return res.status(403).json({
+        success: false,
+        error: 'FORBIDDEN',
+        message: 'Forbidden: Only Primary Managers and assigned Branch Accountants can view financial restrictions.'
+      });
+    } else if (req.query.branchId) {
+      const requestedBranch = await db.branch.findFirst({
+        where: { id: String(req.query.branchId), institutionId },
+        select: { id: true }
+      });
+      if (!requestedBranch) {
+        return res.status(403).json({
+          success: false,
+          error: 'INVALID_BRANCH_SCOPE',
+          message: 'Forbidden: Requested branch does not belong to your institution.'
+        });
+      }
+      scopedBranchId = String(req.query.branchId);
+    }
+
     const restrictedStudents = await db.user.findMany({
       where: {
         institutionId,
-        role: 'CENTER_STUDENT',
-        financialAccessStatus: 'RESTRICTED',
+        ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+        role: { in: ['CENTER_STUDENT', 'ONLINE_STUDENT'] },
+        financialAccessStatus: { in: ['RESTRICTED', 'LOCKED'] },
         deletedAt: null
       },
       select: {
@@ -250,7 +305,10 @@ export const getFinancialRestrictionsList = async (req: AuthRequest, res: Respon
     });
 
     const recentHistory = await db.financialRestrictionHistory.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(scopedBranchId ? { branchId: scopedBranchId } : {})
+      },
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: {
@@ -308,6 +366,13 @@ export const triggerFinancialEvaluation = async (req: AuthRequest, res: Response
 
     const { studentId } = req.body;
     if (studentId) {
+      const targetStudent = await db.user.findFirst({
+        where: { id: studentId, institutionId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!targetStudent) {
+        return res.status(404).json({ message: 'Student not found in your institution' });
+      }
       const result = await MonthlyFeeAccessControlService.evaluateStudentFinancialAccess(studentId, new Date(), 'MANUAL_TRIGGER');
       return res.json({ success: true, result });
     }
@@ -334,8 +399,8 @@ export const getMyFinancialAccessStatus = async (req: AuthRequest, res: Response
       return res.status(401).json({ message: 'Authentication required' });
     }
 
-    // Student self-check
-    if (role === 'CENTER_STUDENT') {
+    // Student self-check (both Center and Online students)
+    if (role === 'CENTER_STUDENT' || role === 'ONLINE_STUDENT') {
       const student = await db.user.findUnique({
         where: { id: userId },
         select: {

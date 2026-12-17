@@ -34,24 +34,28 @@ export default function StudentSubLedgersPage() {
       setError(null);
       const res = await accountingService.getStudentSubLedgers();
       if (res.subLedgers && res.subLedgers.length > 0) {
-        const mapped = res.subLedgers.map((s: any) => ({
-          id: s.studentId,
-          studentCode: `STU-${s.studentId.slice(0, 6).toUpperCase()}`,
-          fullName: s.name,
-          grade: 'طالب مسجل',
-          branchName: 'المركز الرئيسي',
-          parentName: 'ولي الأمر',
-          parentPhone: s.phone || '01000000000',
-          agreementNumber: `AGR-${s.studentId.slice(0, 4)}`,
-          agreementDate: new Date().toLocaleDateString('ar-EG'),
-          totalContractValue: s.totalCharged || 3000,
-          totalCollected: s.totalCollected || 0,
-          remainingPayable: s.balance || 0,
-          earnedRevenue: s.totalCollected || 0,
-          unearnedDeferredRevenue: Math.max(0, (s.totalCharged || 3000) - (s.totalCollected || 0)),
-          schedule: [],
-          collections: []
-        }));
+        const mapped = res.subLedgers.map((s: any) => {
+          const charged = Number(s.totalCharged || 0);
+          const collected = Number(s.totalCollected || 0);
+          return {
+            id: s.studentId,
+            studentCode: `STU-${s.studentId.slice(0, 6).toUpperCase()}`,
+            fullName: s.name,
+            grade: s.gradeLevel || '—',
+            branchName: s.branchName || '—',
+            parentName: s.parentName || '—',
+            parentPhone: s.phone || '—',
+            agreementNumber: s.agreementNumber || '—',
+            agreementDate: s.agreementDate || '—',
+            totalContractValue: charged,
+            totalCollected: collected,
+            remainingPayable: Number(s.balance || 0),
+            arrears: Number(s.arrears || 0),
+            unearnedDeferredRevenue: Math.max(0, charged - collected),
+            schedule: [],
+            collections: []
+          };
+        });
         setStudents(mapped);
         setSelectedStudentId(mapped[0].id);
       } else if (res.subLedgers) {
@@ -250,7 +254,7 @@ export default function StudentSubLedgersPage() {
                 <div className="p-3 rounded-xl bg-amber-50/50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
                   <span className="text-[10px] text-amber-800 dark:text-amber-300 block font-bold">{t('2. الدفعات المستحقة حتى اليوم')}</span>
                   <span className="font-mono font-black text-amber-700 dark:text-amber-400 text-sm">
-                    {Number(detailedAccount?.summary?.arrears ?? currentStudent.remainingPayable ?? 0).toLocaleString('ar-EG')} {t('ج.م')}
+                    {Number(detailedAccount?.summary?.arrears ?? currentStudent.arrears ?? 0).toLocaleString('ar-EG')} {t('ج.م')}
                   </span>
                 </div>
                 <div className="p-3 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
@@ -260,9 +264,9 @@ export default function StudentSubLedgersPage() {
                   </span>
                 </div>
                 <div className="p-3 rounded-xl bg-blue-50/50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
-                  <span className="text-[10px] text-blue-800 dark:text-blue-300 block font-bold">{t('4. الإيراد التعليمي المحقق')}</span>
+                  <span className="text-[10px] text-blue-800 dark:text-blue-300 block font-bold">{t('4. الرصيد المتبقي')}</span>
                   <span className="font-mono font-black text-blue-700 dark:text-blue-400 text-sm">
-                    {Number(detailedAccount?.summary?.earnedRevenue ?? currentStudent.earnedRevenue ?? 0).toLocaleString('ar-EG')} {t('ج.م')}
+                    {Number(detailedAccount?.summary?.balance ?? currentStudent.remainingPayable ?? 0).toLocaleString('ar-EG')} {t('ج.م')}
                   </span>
                 </div>
               </div>

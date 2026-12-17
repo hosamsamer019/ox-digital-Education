@@ -1,0 +1,10 @@
+# Phase 2.0 — LOW-03 Through LOW-06 Closure Report
+
+All 4 deferred Phase 1.19 Low findings are **CLOSED** without reopening Phase 1.18:
+
+| ID | Original Defect | Files & Functions Affected | Actual Change Made | Test Evidence | Final Status |
+|---|---|---|---|---|---|
+| **LOW-03** | Missing online student sidebar link for `/student/online/offline-records` | `apps/frontend/src/app/components/student-online/StudentOnlineDashboard.tsx:4,31` | Added `{ path: '/student/online/offline-records', icon: ClipboardList, label: 'واجبات ودرجات السنتر', labelKey: 'studentMenuOfflineRecords' }` to `baseMenuItems`. | `Phase20StabilityAndUiRepair.test.tsx` + Live Browser `BROWSER-P20-ONLINE-STUDENT` + 3 RTL screenshots | **CLOSED** |
+| **LOW-04** | `updateLesson` wrote scalar fields before rejecting foreign `quiz.id` (`403`) | `services/course-service/src/controllers/course.controller.ts:1491-1503` | Moved `lessonQuiz.findMany` + `existingQuizIdSet` ownership validation above `db.lesson.update`, rejecting foreign `quiz.id` with `403` before any DB write. | `phase2_0_stability_and_low_fixes.test.ts` (`LOW-04` PASS: `mockDb.lesson.update` not called) | **CLOSED** |
+| **LOW-05** | `getLessons` omitted `course: { deletedAt: null }` filter | `services/course-service/src/controllers/course.controller.ts:766,779-783,790-794` | Added `deletedAt: null` to `whereClause.course` across `TEACHER`, student, and `PRIMARY_MANAGER` branches. | `phase2_0_stability_and_low_fixes.test.ts` (`LOW-05` PASS for all 3 roles) | **CLOSED** |
+| **LOW-06** | Hardcoded `locked: false` on course lesson cards + unfiltered Prisma `_count.lessons` | `course.controller.ts:1087-1090`, `student-online/CourseDetailsPage.tsx:55`, `student-center/CourseDetailsPage.tsx:55` | Aligned `_count.lessons` with post-filter `totalLessons` in `getCourseDetails`; mapped `locked: Boolean(l.isLocked \|\| l.accessState === 'SCHEDULED' \|\| l.accessState === 'PREREQUISITE_LOCKED')` on cards while server-side `getLessonDetails` remains authoritative. | `phase2_0_stability_and_low_fixes.test.ts` (`LOW-06` PASS) + Adversarial Review PASS | **CLOSED** |
