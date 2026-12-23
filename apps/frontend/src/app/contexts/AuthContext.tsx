@@ -187,10 +187,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const loginGuest = async (name: string, phone: string, code: string) => {
     try {
-      const res = await authApi.post('/guest-login', { name, phone, code });
-      return res.data;
+      const res = await authApi.post('/external-exam', { name, phone, code });
+      const { token, user: guestUser, assessmentId } = res.data || {};
+      if (token) {
+        localStorage.setItem('token', token);
+      }
+      if (guestUser) {
+        setUser(guestUser);
+        localStorage.setItem('edu-user', JSON.stringify(guestUser));
+      }
+      return {
+        success: Boolean(token && assessmentId),
+        ...res.data,
+      };
     } catch (err: any) {
-      return { success: false, message: err.response?.data?.message || err.message };
+      const data = err.response?.data || {};
+      return {
+        success: false,
+        message: data.message || err.message,
+        code: data.code,
+        openAt: data.openAt,
+        closeAt: data.closeAt,
+      };
     }
   };
 

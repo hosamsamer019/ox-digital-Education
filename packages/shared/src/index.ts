@@ -12,3 +12,4 @@ export * from './tenant/primaryManager.service.js';
 export * from './tenant/lifecycle.service.js';
 export * from './tenant/invitationDelivery.service.js';
 export * from './accounting/index.js';
+export * from './financialAccess.js';

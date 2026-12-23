@@ -292,21 +292,59 @@ export const handleWebhook = async (req: Request, res: Response) => {
 
       res.status(200).json({ received: true, verified: true });
     } else if (verification.providerOrderId) {
-      // Phase 1.10 adversarial fix: ONLY transition PENDING -> FAILED on an EXPLICIT terminal 'FAILED' state.
-      // Non-terminal (PENDING, AUTHORIZED), REFUNDED, VOIDED, or UNKNOWN/omitted states never brick PENDING rows!
-      if (verification.paymentState && verification.paymentState !== 'FAILED') {
-        return res.status(200).json({ received: true, verified: true, state: verification.paymentState });
-      }
-      if (!verification.paymentState) {
-        return res.status(200).json({ received: true, verified: true, state: 'UNKNOWN' });
-      }
+      const stateUpper = String(verification.paymentState || '').trim().toUpperCase();
       const lockKey = `${lockNamespace}${verification.providerOrderId}`;
-      const failLookupIds = Array.from(new Set([
+      const lookupIds = Array.from(new Set([
         verification.providerOrderId,
         verification.metadata?.paymentIntentId,
         verification.metadata?.checkoutSessionId,
         verification.metadata?.merchantRefNumber,
       ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)));
+
+      // Phase 2.6.1 (C-4 / POLICY 07): Verified REFUNDED, VOIDED, or CHARGEBACK revokes ONLY
+      // the affected course enrollment idempotently, preserving unrelated enrollments and account status.
+      if (stateUpper === 'REFUNDED' || stateUpper === 'VOIDED' || stateUpper === 'CHARGEBACK') {
+        await (db as any).$transaction(async (tx: any) => {
+          if (typeof tx.$executeRaw === 'function') {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+          }
+          const existing = await tx.payment.findFirst({
+            where: lookupIds.length > 1
+              ? { providerOrderId: { in: lookupIds } }
+              : { providerOrderId: verification.providerOrderId },
+          });
+          if (!existing) return;
+          if (existing.provider && String(existing.provider).toLowerCase() !== providerName.toLowerCase()) {
+            return;
+          }
+          // Idempotent: already refunded -> no duplicate mutation
+          if (existing.status === 'REFUNDED') {
+            return;
+          }
+          const updated = await tx.payment.updateMany({
+            where: { id: existing.id, status: { in: ['COMPLETED', 'PROCESSING', 'PENDING'] } },
+            data: { status: 'REFUNDED' },
+          });
+          if (updated && updated.count === 1 && existing.courseId && existing.userId) {
+            await tx.courseEnrollment.deleteMany({
+              where: {
+                studentId: existing.userId,
+                courseId: existing.courseId,
+              },
+            });
+          }
+        });
+        return res.status(200).json({ received: true, verified: true, state: 'REFUNDED' });
+      }
+
+      // Phase 1.10 adversarial fix: ONLY transition PENDING -> FAILED on an EXPLICIT terminal 'FAILED' state.
+      if (stateUpper && stateUpper !== 'FAILED') {
+        return res.status(200).json({ received: true, verified: true, state: stateUpper });
+      }
+      if (!stateUpper) {
+        return res.status(200).json({ received: true, verified: true, state: 'UNKNOWN' });
+      }
+      const failLookupIds = lookupIds;
       // Cryptographically verified terminal failure callback — acquire the SAME advisory lock, verify provider match,
       // and atomically transition PENDING -> FAILED only (never downgrade COMPLETED or fail another provider's order).
       await (db as any).$transaction(async (tx: any) => {

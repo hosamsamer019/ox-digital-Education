@@ -759,6 +759,12 @@ export const syncAttempt = async (req: AuthRequest, res: Response) => {
     
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
 
+    // Phase 2.6.1 (H-4): Enforce authoritative enrollment & financial access on exam sync
+    const exam = await db.exam.findUnique({ where: { id: examId }, select: { id: true, courseId: true } });
+    if (!exam) return res.status(404).json({ message: 'Exam not found' });
+    const isEnrolled = await checkUserEnrollment(req.user, exam.courseId);
+    if (!isEnrolled) return res.status(403).json({ message: 'Forbidden: Not enrolled in this course' });
+
     const existingAttempt = await db.examAttempt.findFirst({
       where: { studentId: userId, examId },
       orderBy: { createdAt: 'desc' }
@@ -808,6 +814,12 @@ export const reportViolation = async (req: AuthRequest, res: Response) => {
     const { type } = req.body;
     
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+
+    // Phase 2.6.1 (H-4): Enforce authoritative enrollment & financial access on violation reporting
+    const exam = await db.exam.findUnique({ where: { id: examId }, select: { id: true, courseId: true } });
+    if (!exam) return res.status(404).json({ message: 'Exam not found' });
+    const isEnrolled = await checkUserEnrollment(req.user, exam.courseId);
+    if (!isEnrolled) return res.status(403).json({ message: 'Forbidden: Not enrolled in this course' });
 
     const attempt = await db.examAttempt.findFirst({
       where: { studentId: userId, examId },

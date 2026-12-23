@@ -11,6 +11,7 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { brdSubscriptionService } from '../../services/brdSubscription.service';
 import { userService } from '../../services/user.service';
 import { useSearchParams } from 'react-router-dom';
+import { AuthenticatedAvatar } from './AuthenticatedAvatar';
 
 export default function AccountSettingsPage() {
   const { user, updateUser } = useAuth();
@@ -554,25 +555,16 @@ export default function AccountSettingsPage() {
             <div className="flex flex-col sm:flex-row items-center gap-6 pt-2">
               {/* Picture Display / Fallback initials */}
               <div className="relative group flex-shrink-0">
-                {previewImage || profilePictureUrl ? (
-                  <img
-                    src={previewImage || profilePictureUrl!}
-                    alt={user?.name || 'User Avatar'}
-                    className="w-28 h-28 rounded-2xl object-cover border-4 border-card shadow-lg ring-2 ring-border"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                      const fallback = e.currentTarget.nextElementSibling;
-                      if (fallback) (fallback as HTMLElement).style.display = 'flex';
-                    }}
-                  />
-                ) : null}
-                <div
-                  className={`w-28 h-28 rounded-2xl bg-primary text-primary-foreground flex items-center justify-center text-3xl font-black shadow-lg ${
-                    previewImage || profilePictureUrl ? 'hidden' : 'flex'
-                  }`}
-                >
-                  {initials}
-                </div>
+                <AuthenticatedAvatar
+                  src={previewImage || profilePictureUrl}
+                  alt={user?.name || 'User Avatar'}
+                  className="w-28 h-28 rounded-2xl object-cover border-4 border-card shadow-lg ring-2 ring-border"
+                  fallback={
+                    <div className="w-28 h-28 rounded-2xl bg-primary text-primary-foreground flex items-center justify-center text-3xl font-black shadow-lg">
+                      {initials}
+                    </div>
+                  }
+                />
               </div>
 
               <div className="space-y-3 text-center sm:text-start flex-1">

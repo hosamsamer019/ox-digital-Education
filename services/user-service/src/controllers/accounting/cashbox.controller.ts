@@ -223,8 +223,8 @@ export const reconcileCashbox = async (req: AuthRequest, res: Response) => {
 
     const openingBalance = expectedClosingBalance - totalCollections - totalIncomingTransfers + totalOutgoingTransfers + totalExpenses;
 
-    // Check if reconciliation already exists for today; if so, update or create with unique timestamp
-    let reconciliation;
+    // Phase 2.6.1 (H-1): Prevent accountants from silently overwriting an existing daily reconciliation
+    // (including a DISCREPANCY_PENDING_INVESTIGATION record). Only Primary Manager may update/resolve.
     const existingRec = await db.cashboxReconciliation.findUnique({
       where: {
         cashboxId_businessDate: {
@@ -234,40 +234,67 @@ export const reconcileCashbox = async (req: AuthRequest, res: Response) => {
       }
     });
 
-    if (existingRec) {
-      reconciliation = await db.cashboxReconciliation.update({
-        where: { id: existingRec.id },
-        data: {
-          actualCountedClosingBalance: actualCounted,
-          expectedClosingBalance,
-          difference,
-          status,
-          reconciledByUserId: cashierId,
-          notes: notes || existingRec.notes,
-          reconciledAt: new Date()
-        }
+    if (existingRec && !isAuthorizedPrimaryManager(req.user)) {
+      return res.status(409).json({
+        success: false,
+        error: 'RECONCILIATION_IMMUTABLE_FOR_ACCOUNTANT',
+        message: 'Forbidden: A reconciliation already exists for this cashbox today. Only the Primary Manager may review or resolve an existing reconciliation.'
       });
-    } else {
-      reconciliation = await db.cashboxReconciliation.create({
+    }
+
+    const reconciliation = await db.$transaction(async (tx) => {
+      const rec = existingRec
+        ? await tx.cashboxReconciliation.update({
+            where: { id: existingRec.id },
+            data: {
+              actualCountedClosingBalance: actualCounted,
+              expectedClosingBalance,
+              difference,
+              status: existingRec.status === 'DISCREPANCY_PENDING_INVESTIGATION' && !isDiscrepancy
+                ? 'DISCREPANCY_RESOLVED'
+                : status,
+              reconciledByUserId: cashierId,
+              notes: notes || existingRec.notes,
+              reconciledAt: new Date()
+            }
+          })
+        : await tx.cashboxReconciliation.create({
+            data: {
+              institutionId: institutionId as string,
+              branchId: cashbox.branchId,
+              cashboxId: cashbox.id,
+              businessDate,
+              reconciledByUserId: cashierId,
+              openingBalance: Math.max(0, openingBalance),
+              totalCollections,
+              totalIncomingTransfers,
+              totalOutgoingTransfers,
+              totalExpenses,
+              expectedClosingBalance,
+              actualCountedClosingBalance: actualCounted,
+              difference,
+              status,
+              notes: notes || null
+            }
+          });
+
+      await tx.financialAuditEvent.create({
         data: {
           institutionId: institutionId as string,
           branchId: cashbox.branchId,
-          cashboxId: cashbox.id,
-          businessDate,
-          reconciledByUserId: cashierId,
-          openingBalance: Math.max(0, openingBalance),
-          totalCollections,
-          totalIncomingTransfers,
-          totalOutgoingTransfers,
-          totalExpenses,
-          expectedClosingBalance,
-          actualCountedClosingBalance: actualCounted,
-          difference,
-          status,
-          notes: notes || null
+          actorUserId: cashierId,
+          actorRole: (userRole as any) || 'ACCOUNTANT',
+          entityType: 'CASHBOX_RECONCILIATION',
+          entityId: rec.id,
+          action: existingRec ? 'RECONCILIATION_UPDATED' : 'RECONCILIATION_SUBMITTED',
+          beforeState: existingRec ? { status: existingRec.status, difference: Number(existingRec.difference) } : undefined,
+          afterState: { status: rec.status, expectedClosingBalance, actualCountedClosingBalance: actualCounted, difference },
+          reason: notes || `Cashbox reconciliation for ${businessDate}`
         }
       });
-    }
+
+      return rec;
+    });
 
     // High Priority Notification to Primary Manager if discrepancy detected
     if (isDiscrepancy) {

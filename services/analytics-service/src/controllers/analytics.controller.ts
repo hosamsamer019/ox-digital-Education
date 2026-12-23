@@ -173,7 +173,17 @@ export const getAdminAnalytics = async (req: AuthRequest, res: Response) => {
 
     const courses = await db.course.findMany({
       where: { institutionId },
-      include: { exams: { include: { attempts: true } } },
+      select: {
+        id: true,
+        title: true,
+        exams: {
+          select: {
+            attempts: {
+              select: { score: true }
+            }
+          }
+        }
+      },
       take: 5
     });
 
@@ -398,10 +408,12 @@ export const getTeacherAnalytics = async (req: AuthRequest, res: Response) => {
     
     const courses = await db.course.findMany({
       where: { teacherId, institutionId },
-      include: {
+      select: {
+        id: true,
+        title: true,
         enrollments: { select: { studentId: true } },
         exams: {
-          include: {
+          select: {
             attempts: { select: { studentId: true, score: true } }
           }
         }
@@ -746,7 +758,9 @@ export const getRiskAnalytics = async (req: AuthRequest, res: Response) => {
         submissions: { where: { homework: { course: teacherCourseFilter } } },
         enrollments: {
           where: { course: teacherCourseFilter },
-          include: { course: true }
+          select: {
+            course: { select: { id: true, title: true } }
+          }
         }
       }
     });

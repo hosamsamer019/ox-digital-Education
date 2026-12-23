@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 import SupabaseUploader from '../ui/SupabaseUploader';
 import { courseService } from '../../services/course.service';
 import { homeworkService } from '../../services/homework.service';
+import { sanitizeSafeUrl } from '../../services/brdEducation.service';
 import {
   getVideoSourceType,
   extractYouTubeVideoId,
@@ -213,14 +214,10 @@ export default function UnifiedVideoPlayer({ lessonId, backUrl, mode = 'online' 
           return;
         }
 
-        const fallbackToken = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
-        if (fallbackToken) {
-          setVideoTicket(fallbackToken);
-        } else {
-          setLoadError(ticketError?.response?.data?.message || 'تعذر إصدار تذكرة تشغيل الفيديو المحمي. يرجى إعادة المحاولة.');
-          setIsLoading(false);
-          return;
-        }
+        // Phase 2.4.2 (MEDIUM-6): Never fall back to the long-lived API JWT in query strings
+        setLoadError(ticketError?.response?.data?.message || 'تعذر إصدار تذكرة تشغيل الفيديو المحمي. يرجى إعادة المحاولة.');
+        setIsLoading(false);
+        return;
       }
 
       // Handle Existing Progress from DB
@@ -1410,15 +1407,12 @@ export default function UnifiedVideoPlayer({ lessonId, backUrl, mode = 'online' 
                     />
                   )}
 
-                  {/* 3. Vimeo In-Platform Embed */}
-                  {videoSourceType === 'vimeo' && vimeoId && (
-                    <iframe
-                      src={`https://player.vimeo.com/video/${vimeoId}?autoplay=0&title=0&byline=0&portrait=0`}
-                      className="w-full h-full border-0"
-                      allow="autoplay; fullscreen; picture-in-picture"
-                      allowFullScreen
-                      title={lesson?.title}
-                    />
+                  {/* 3. Unsupported external provider (Vimeo / unknown) */}
+                  {videoSourceType === 'vimeo' && (
+                    <div className="absolute inset-0 bg-slate-900 flex flex-col items-center justify-center p-6 text-center">
+                      <AlertCircle className="w-10 h-10 text-amber-400 mb-3" />
+                      <h4 className="text-base font-bold text-white mb-1">{t('مصدر الفيديو غير مدعوم داخل المنصة')}</h4>
+                    </div>
                   )}
 
                   {/* 4. Unknown / Invalid Source fallback */}
@@ -1802,14 +1796,18 @@ export default function UnifiedVideoPlayer({ lessonId, backUrl, mode = 'online' 
                     <p className="text-[11px] sm:text-xs text-slate-400 truncate">{t('قم بتحميل المرفقات الخاصة بهذا الدرس للمذاكرة')}</p>
                   </div>
                 </div>
-                <a
-                  href={lesson.pdfUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shrink-0 shadow-sm min-h-[38px] flex items-center justify-center"
-                >
-                  {t('تحميل')}
-                </a>
+                {sanitizeSafeUrl(lesson.pdfUrl) ? (
+                  <a
+                    href={sanitizeSafeUrl(lesson.pdfUrl)!}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shrink-0 shadow-sm min-h-[38px] flex items-center justify-center"
+                  >
+                    {t('تحميل')}
+                  </a>
+                ) : (
+                  <span className="text-xs text-amber-400">{t('رابط غير آمن')}</span>
+                )}
               </div>
             )}
 

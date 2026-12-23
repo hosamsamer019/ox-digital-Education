@@ -442,6 +442,50 @@ export const stripeWebhook = async (req: Request, res: Response) => {
         break;
       }
 
+      case 'charge.refunded':
+      case 'charge.dispute.created': {
+        // Phase 2.6.1 (C-4 / POLICY 07): Verified Stripe refund or chargeback revokes ONLY
+        // the affected course enrollment idempotently, leaving unrelated courses and account status intact.
+        const obj: any = event.data.object;
+        const providerOrderIds = Array.from(new Set([
+          typeof obj?.payment_intent === 'string' ? obj.payment_intent : obj?.payment_intent?.id,
+          typeof obj?.charge === 'string' ? obj.charge : obj?.charge?.id,
+          typeof obj?.id === 'string' ? obj.id : null,
+        ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)));
+
+        if (providerOrderIds.length > 0) {
+          const lockKey = `stripe:refund:${providerOrderIds[0]}`;
+          await (db as any).$transaction(async (tx: any) => {
+            if (typeof tx.$executeRaw === 'function') {
+              await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+            }
+            const existing = await tx.payment.findFirst({
+              where: {
+                provider: 'stripe',
+                providerOrderId: { in: providerOrderIds },
+              },
+            });
+            if (!existing || existing.status === 'REFUNDED') {
+              return;
+            }
+            const updated = await tx.payment.updateMany({
+              where: { id: existing.id, status: { in: ['COMPLETED', 'PROCESSING', 'PENDING'] } },
+              data: { status: 'REFUNDED' },
+            });
+            if (updated && updated.count === 1 && existing.courseId && existing.userId) {
+              await tx.courseEnrollment.deleteMany({
+                where: {
+                  studentId: existing.userId,
+                  courseId: existing.courseId,
+                },
+              });
+              logger.info(`[Stripe] Revoked enrollment for user ${existing.userId} course ${existing.courseId} due to ${event.type}`);
+            }
+          });
+        }
+        break;
+      }
+
       case 'customer.subscription.deleted': {
         // Placeholder — extend when subscription model is added to schema
         logger.info('[Stripe] Subscription cancelled', { subscriptionId: event.data.object.id });

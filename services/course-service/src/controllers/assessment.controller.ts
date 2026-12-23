@@ -81,7 +81,21 @@ async function validateEnrollment(
   }
   if (upperRole.includes('STUDENT')) {
     if (!courseId) return 'MISSING_COURSE_CONTEXT';
-    const course = await db.course.findUnique({ where: { id: courseId }, select: { id: true, institutionId: true, price: true, status: true, deletedAt: true } });
+    const course = await db.course.findUnique({
+      where: { id: courseId },
+      select: {
+        id: true,
+        institutionId: true,
+        teacherId: true,
+        price: true,
+        status: true,
+        deletedAt: true,
+        country: true,
+        educationLevel: true,
+        gradeLevel: true,
+        academicLevel: true,
+      },
+    });
     if (!course || course.institutionId !== callerInstitutionId) return 'CROSS_INSTITUTION_DENIED';
     if ((course.status && course.status !== 'PUBLISHED') || course.deletedAt) return 'COURSE_ARCHIVED_OR_NOT_PUBLISHED';
 
@@ -90,7 +104,44 @@ async function validateEnrollment(
     });
     if (enrollment) return null;
 
+    // Phase 2.6.1 (H-4): Free-course auto-enrollment MUST enforce academic eligibility & financial access
     if (course.price === 0 || !course.price) {
+      const student = await db.user.findUnique({
+        where: { id: userId },
+        select: {
+          country: true,
+          educationLevel: true,
+          gradeLevel: true,
+          academicLevel: true,
+          financialAccessStatus: true,
+        },
+      });
+      if (!student) return 'STUDENT_NOT_FOUND';
+      if (
+        student.country && student.educationLevel && student.gradeLevel &&
+        course.country && course.educationLevel && course.gradeLevel
+      ) {
+        if (
+          student.country !== course.country ||
+          student.educationLevel !== course.educationLevel ||
+          student.gradeLevel !== course.gradeLevel
+        ) {
+          return 'ACADEMIC_LEVEL_MISMATCH';
+        }
+      } else if (student.academicLevel && course.academicLevel && student.academicLevel !== course.academicLevel) {
+        return 'ACADEMIC_LEVEL_MISMATCH';
+      }
+
+      const teacherLink = course.teacherId
+        ? await (db as any).studentTeacher.findUnique({
+            where: { studentId_teacherId: { studentId: userId, teacherId: course.teacherId } },
+            select: { status: true, accessStatus: true, exceptionActiveUntil: true },
+          })
+        : null;
+      if (!isTeacherScopedStudentAccessAllowed(upperRole, student.financialAccessStatus, teacherLink)) {
+        return 'FINANCIAL_RESTRICTED';
+      }
+
       try {
         await db.courseEnrollment.create({
           data: { studentId: userId, courseId }

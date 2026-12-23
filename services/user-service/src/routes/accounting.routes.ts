@@ -4,6 +4,7 @@ import { tenantContextMiddleware } from '@shared/utils';
 
 import {
   createCollection,
+  approveCollection,
   listCollections,
   getCollectionById,
   requestReversal,
@@ -54,10 +55,12 @@ router.use(verifyToken, tenantContextMiddleware());
 // Collections & Reversals
 // ----------------------------------------------------------------------------
 router.post('/collections', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), createCollection);
+router.post('/collections/:id/approve', requirePrimaryManager, approveCollection);
 router.get('/collections', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN']), listCollections);
 router.get('/collections/:id', checkRole(['ACCOUNTANT', 'PRIMARY_MANAGER', 'ADMIN', 'STUDENT', 'ONLINE_STUDENT', 'CENTER_STUDENT', 'PARENT']), getCollectionById);
-router.post('/collections/:id/reversal-request', requirePrimaryManager, requestReversal);
-router.post('/reversals/:adjustmentId/review', checkRole(['ACCOUNTANT']), reviewReversal);
+// Phase 2.6.1 (POLICY 05 / H-1): Strict SoD direction: ACCOUNTANT requests reversal -> PRIMARY_MANAGER approves/rejects
+router.post('/collections/:id/reversal-request', checkRole(['ACCOUNTANT']), requestReversal);
+router.post('/reversals/:adjustmentId/review', requirePrimaryManager, reviewReversal);
 
 // ----------------------------------------------------------------------------
 // Cashbox Operations

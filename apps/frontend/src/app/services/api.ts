@@ -17,6 +17,7 @@ const ATTENDANCE_URL = env.VITE_ATTENDANCE_API_URL || '/api/attendance';
 const QUESTION_URL = env.VITE_QUESTION_API_URL || '/api/questions';
 const ASSESSMENT_URL = env.VITE_ASSESSMENT_API_URL || '/api/assessments';
 const ACCOUNTING_URL = env.VITE_ACCOUNTING_API_URL || '/api/accounting';
+const UPLOAD_URL = env.VITE_UPLOAD_API_URL || '/api/upload';
 
 export const authApi = axios.create({
   baseURL: AUTH_URL,
@@ -71,6 +72,10 @@ export const accountingApi = axios.create({
   baseURL: ACCOUNTING_URL,
 });
 
+export const uploadApi = axios.create({
+  baseURL: UPLOAD_URL,
+});
+
 // Interceptor to add Token to authApi requests
 authApi.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
@@ -81,7 +86,7 @@ authApi.interceptors.request.use((config) => {
 });
 
 // Interceptor to add Token to requests and handle 401s
-[userApi, managerApi, attendanceApi, aiApi, courseApi, examApi, homeworkApi, analyticsApi, notificationApi, questionApi, assessmentApi, accountingApi].forEach(api => {
+[userApi, managerApi, attendanceApi, aiApi, courseApi, examApi, homeworkApi, analyticsApi, notificationApi, questionApi, assessmentApi, accountingApi, uploadApi].forEach(api => {
   api.interceptors.request.use((config) => {
     const token = localStorage.getItem('token');
     if (token) {

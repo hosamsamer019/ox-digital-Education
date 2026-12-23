@@ -2,15 +2,28 @@ import { Request, Response } from 'express';
 import { db } from '../../../../packages/database/src/index.js';
 import { AuthRequest } from '../middlewares/auth.middleware.js';
 import { z } from 'zod';
-import { checkUserEnrollment } from '../utils/enrollment.js';
+import { checkUserEnrollment, isTeacherScopedStudentAccessAllowed } from '../utils/enrollment.js';
 import { io } from '../socket.js';
 import { generateVideoTicket } from '../services/videoToken.service.js';
 import { getHlsObjectStream } from '../services/storage.adapter.js';
 import path from 'path';
+import fs from 'fs';
 import { logger } from '@shared/utils';
 import https from 'node:https';
 import http from 'node:http';
 import { isGoogleDriveUrl, isYouTubeUrl, requestDriveIngestion } from '../services/driveIngestion.service.js';
+import { classifyVideoSource } from '../services/videoProvider.service.js';
+import {
+  isGoogleDriveApiConfigured,
+  fetchDriveFileMetadata,
+  openDriveMediaStream,
+  validateDriveVideoMimeType,
+} from '../services/googleDriveStream.service.js';
+import {
+  PRIVATE_UPLOAD_SUBDIRECTORIES,
+  isPathWithin,
+  parseSafeUploadSegments,
+} from '../middlewares/staticUploads.middleware.js';
 import { evaluateLessonAccessForStudent, isSafeContentUrl } from './brdEducation.controller.js';
 
 const courseCreateSchema = z.object({
@@ -130,6 +143,32 @@ const lessonUpdateSchema = z.object({
     correctAnswer: z.string()
   })).optional()
 });
+
+/**
+ * Phase 2.4.3 (MEDIUM-5 Closure): Single authoritative sanitizer for every student-facing
+ * lesson object (getCourses, getCourseDetails, getLessons, getLessonDetails).
+ * - Never exposes raw videoUrl, homeworkVideoUrl, or internal activeMedia
+ *   (canonicalSource / masterPlaylistKey) to students.
+ * - Preserves structured provider descriptors (videoProvider, hasVideo, youtubeVideoId,
+ *   homeworkVideoProvider, hasHomeworkVideo, homeworkYoutubeVideoId) for in-platform playback.
+ */
+export function sanitizeLessonForStudentResponse(lesson: any): any {
+  if (!lesson || typeof lesson !== 'object') return lesson;
+  const expC = classifyVideoSource(lesson.videoUrl);
+  const hwC = classifyVideoSource(lesson.homeworkVideoUrl);
+  const { activeMedia: _omitActiveMedia, ...safeBase } = lesson;
+  return {
+    ...safeBase,
+    videoProvider: expC.provider,
+    hasVideo: expC.provider !== 'empty',
+    youtubeVideoId: expC.provider === 'youtube' ? (expC.videoId ?? null) : null,
+    homeworkVideoProvider: hwC.provider,
+    hasHomeworkVideo: hwC.provider !== 'empty',
+    homeworkYoutubeVideoId: hwC.provider === 'youtube' ? (hwC.videoId ?? null) : null,
+    videoUrl: null,
+    homeworkVideoUrl: null,
+  };
+}
 
 export const getCourses = async (req: AuthRequest, res: Response) => {
   try {
@@ -257,8 +296,9 @@ export const getCourses = async (req: AuthRequest, res: Response) => {
           safeLessons.map(async (l: any) => {
             const evalRes = await evaluateLessonAccessForStudent(l, requesterId);
             if (!evalRes.visible || !evalRes.sanitizedLesson) return null;
+            const sanitized = sanitizeLessonForStudentResponse(evalRes.sanitizedLesson);
             return {
-              ...evalRes.sanitizedLesson,
+              ...sanitized,
               progress: evalRes.accessState === 'AVAILABLE' ? l.progress : undefined,
             };
           })
@@ -455,23 +495,39 @@ export const enrollCourse = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'Already enrolled in this course' });
     }
 
-    // Phase 1.12 (PAY-02) & Phase 1.13: Paid courses (or invalid non-finite/negative price) MUST fail closed
-    // and require an authoritative COMPLETED payment. Free courses (price === 0) allow direct enrollment.
+    // Phase 2.6.1 (H-4 / POLICY 01): Enforce authoritative financial access before self-enrollment
+    const teacherLink = course.teacherId
+      ? await (db as any).studentTeacher?.findUnique?.({
+          where: { studentId_teacherId: { studentId, teacherId: course.teacherId } },
+          select: { status: true, accessStatus: true, exceptionActiveUntil: true },
+        })
+      : null;
+    if (!isTeacherScopedStudentAccessAllowed(callerRole, (student as any).financialAccessStatus, teacherLink)) {
+      return res.status(403).json({
+        message: 'Forbidden: Account is financially restricted or locked',
+        code: 'FINANCIAL_RESTRICTED',
+      });
+    }
+
+    // Phase 1.12 (PAY-02) & Phase 2.6.1 (H-4): Paid courses MUST fail closed and require an
+    // authoritative COMPLETED payment covering the full course price.
     const coursePrice = Number(course.price);
     if (!Number.isFinite(coursePrice) || coursePrice < 0) {
       return res.status(400).json({ message: 'Invalid course price configuration' });
     }
     if (coursePrice > 0) {
-      const completedPayment = await db.payment.findFirst({
+      const completedPayments = await db.payment.findMany({
         where: {
           userId: studentId,
           courseId,
           institutionId,
           status: 'COMPLETED',
         },
-        select: { id: true },
+        select: { id: true, amount: true },
       });
-      if (!completedPayment) {
+      const hasFullPayment = Array.isArray(completedPayments) &&
+        completedPayments.some((p: any) => Number.isFinite(Number(p.amount)) && Number(p.amount) >= coursePrice);
+      if (!hasFullPayment) {
         return res.status(402).json({
           message: 'Payment required before enrolling in this paid course',
           code: 'PAYMENT_REQUIRED',
@@ -839,7 +895,10 @@ export const getLessons = async (req: AuthRequest, res: Response) => {
         lessons.map(async (l: any) => {
           const evalRes = await evaluateLessonAccessForStudent(l, requesterId);
           if (!evalRes.visible || !evalRes.sanitizedLesson) return null;
-          return { ...evalRes.sanitizedLesson, course: l.course };
+          return sanitizeLessonForStudentResponse({
+            ...evalRes.sanitizedLesson,
+            course: l.course,
+          });
         })
       );
       safeLessons = evaluated.filter(Boolean);
@@ -929,13 +988,13 @@ export const getLessonDetails = async (req: AuthRequest, res: Response) => {
         return res.status(403).json({ message: 'Lesson is currently hidden', code: 'LESSON_HIDDEN' });
       }
       if (evalResult.accessState === 'SCHEDULED') {
-        return res.status(200).json(evalResult.sanitizedLesson);
+        return res.status(200).json(sanitizeLessonForStudentResponse(evalResult.sanitizedLesson));
       }
       if (evalResult.accessState === 'PREREQUISITE_LOCKED') {
         return res.status(403).json({
           message: 'Prerequisite assessment must be passed before accessing this lesson',
           code: 'PREREQUISITE_EXAM_REQUIRED',
-          lesson: evalResult.sanitizedLesson,
+          lesson: sanitizeLessonForStudentResponse(evalResult.sanitizedLesson),
         });
       }
     }
@@ -943,6 +1002,12 @@ export const getLessonDetails = async (req: AuthRequest, res: Response) => {
     // Canonical source consistency check for active HLS media
     const hlsMasterKey = await resolveLessonHlsMasterKey(lesson);
     (lesson as any).hasActiveHls = Boolean(hlsMasterKey);
+
+    // Phase 2.4.2 / 2.4.3 (MEDIUM-5): Never expose raw Google Drive URLs, internal upload paths,
+    // or activeMedia internal metadata to students.
+    if (!isStaff) {
+      return res.json(sanitizeLessonForStudentResponse(lesson));
+    }
 
     res.json(lesson);
   } catch (error: any) {
@@ -1053,13 +1118,13 @@ export const getCourseDetails = async (req: AuthRequest, res: Response) => {
           return null;
         }
         if (evalRes.accessState !== 'AVAILABLE') {
-          return {
+          return sanitizeLessonForStudentResponse({
             ...evalRes.sanitizedLesson,
             hasActiveHls: false,
             completed: false,
             progress: null,
             quizzes: [],
-          };
+          });
         }
       }
 
@@ -1076,7 +1141,7 @@ export const getCourseDetails = async (req: AuthRequest, res: Response) => {
         (lesson.videoUrl.includes('/hls/') || lesson.videoUrl.includes('master.m3u8') || lesson.videoUrl.startsWith('videos/'))
       );
 
-      return {
+      const baseMapped: any = {
         ...lesson,
         accessState: 'AVAILABLE',
         isLocked: false,
@@ -1087,6 +1152,10 @@ export const getCourseDetails = async (req: AuthRequest, res: Response) => {
           ? sanitizeQuizzesForStudent(lesson.quizzes)
           : lesson.quizzes
       };
+      if (!isStaff) {
+        return sanitizeLessonForStudentResponse(baseMapped);
+      }
+      return baseMapped;
     }));
     const mappedLessons = mappedLessonsRaw.filter(Boolean);
     const totalLessons = mappedLessons.length;
@@ -1177,9 +1246,17 @@ export const getStudentCourseStats = async (req: AuthRequest, res: Response) => 
 export const createCourse = async (req: AuthRequest, res: Response) => {
   try {
     const data = courseCreateSchema.parse(req.body);
-    const { role: requesterRole, userId: requesterId, isManagerOrAdmin } = getRequesterInfo(req);
+    const { role: requesterRole, userId: requesterId, isManagerOrAdmin, isPrimaryManager } = getRequesterInfo(req);
     
     if (!requesterId) return res.status(401).json({ message: 'Unauthorized' });
+
+    // Phase 2.6.1 (POLICY 08): Strictly restrict course pricing authority to canonical Primary Manager
+    if (req.body?.price !== undefined && !isPrimaryManager) {
+      return res.status(403).json({
+        message: 'Forbidden: Only Primary Manager may set or modify course pricing',
+        code: 'COURSE_PRICING_PRIMARY_MANAGER_ONLY',
+      });
+    }
 
     let teacherId = requesterId;
     if (isManagerOrAdmin && data.teacherId) {
@@ -1289,6 +1366,15 @@ export const updateCourse = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
+    // Phase 2.6.1 (POLICY 08): Strictly restrict course pricing mutations to canonical Primary Manager
+    const { isPrimaryManager } = getRequesterInfo(req);
+    if ((req.body?.price !== undefined || data.price !== undefined) && !isPrimaryManager) {
+      return res.status(403).json({
+        message: 'Forbidden: Only Primary Manager may set or modify course pricing',
+        code: 'COURSE_PRICING_PRIMARY_MANAGER_ONLY',
+      });
+    }
+
     if (isManagerOrAdmin && data.teacherId) {
       const teacher = await db.user.findUnique({ where: { id: data.teacherId } });
       if (!teacher) {
@@ -1325,7 +1411,7 @@ export const updateCourse = async (req: AuthRequest, res: Response) => {
         ...(data.order !== undefined && { order: data.order }),
         ...(data.description !== undefined && { description: data.description }),
         ...(data.category !== undefined && { category: data.category }),
-        ...(data.price !== undefined && { price: data.price }),
+        ...(isPrimaryManager && data.price !== undefined && { price: data.price }),
         ...(data.status !== undefined && {
           status: data.status,
           deletedAt: data.status === 'ARCHIVED' ? new Date() : null
@@ -1784,16 +1870,59 @@ export const updateVideoProgress = async (req: AuthRequest, res: Response) => {
   try {
     const { id: lessonId } = req.params;
     const { progress, watched, lastTimestamp } = req.body;
-    const studentId = req.user?.userId;
+    const { role: requesterRole, userId: studentId, isPrimaryManager } = getRequesterInfo(req);
+    const isStaff = requesterRole === 'TEACHER' || isPrimaryManager;
 
     if (!studentId) return res.status(401).json({ message: 'Unauthorized' });
 
-    // Verify enrollment
-    const lesson = await db.lesson.findUnique({ where: { id: lessonId }, select: { id: true, courseId: true } });
-    if (!lesson) return res.status(404).json({ message: 'Lesson not found' });
-    
+    // Phase 2.4.2 (MEDIUM-3): Validate numeric bounds before persisting progress
+    if (progress !== undefined) {
+      if (typeof progress !== 'number' || !Number.isFinite(progress) || progress < 0 || progress > 100) {
+        return res.status(400).json({ message: 'Invalid progress value (must be between 0 and 100)' });
+      }
+    }
+    if (lastTimestamp !== undefined) {
+      if (typeof lastTimestamp !== 'number' || !Number.isFinite(lastTimestamp) || lastTimestamp < 0 || lastTimestamp > 604800) {
+        return res.status(400).json({ message: 'Invalid lastTimestamp value' });
+      }
+    }
+    if (watched !== undefined && typeof watched !== 'boolean') {
+      return res.status(400).json({ message: 'Invalid watched value' });
+    }
+
+    // Verify lesson existence, tenant isolation, enrollment, and FR-04/FR-05/FR-07 access state
+    const lesson = await (db as any).lesson.findUnique({
+      where: { id: lessonId },
+      select: {
+        id: true,
+        courseId: true,
+        deletedAt: true,
+        isPublished: true,
+        scheduledPublishAt: true,
+        prerequisiteAssessmentId: true,
+        prerequisitePassingScore: true,
+        course: { select: { institutionId: true, teacherId: true } },
+      },
+    });
+    if (!lesson || lesson.deletedAt) return res.status(404).json({ message: 'Lesson not found' });
+
+    const institutionId = getAuthorizedInstitutionId(req);
+    if (lesson.course?.institutionId && (!institutionId || lesson.course.institutionId !== institutionId)) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+
     const isEnrolled = await checkUserEnrollment(req.user, lesson.courseId);
     if (!isEnrolled) return res.status(403).json({ message: 'Forbidden: You are not enrolled in this course' });
+
+    if (!isStaff || (requesterRole === 'TEACHER' && lesson.course?.teacherId !== studentId)) {
+      const evalRes = await evaluateLessonAccessForStudent(lesson, studentId);
+      if (evalRes.accessState !== 'AVAILABLE') {
+        return res.status(403).json({
+          message: 'Lesson is not currently available',
+          code: evalRes.accessState === 'PREREQUISITE_LOCKED' ? 'PREREQUISITE_EXAM_REQUIRED' : `LESSON_${evalRes.accessState}`,
+        });
+      }
+    }
 
     // Strict Completion Validation
     let finalWatched = false;
@@ -1849,7 +1978,7 @@ export const updateVideoProgress = async (req: AuthRequest, res: Response) => {
 
     res.json(videoProgress);
   } catch (error: any) {
-    res.status(500).json({ message: 'Error updating video progress', error: error.message });
+    res.status(500).json({ message: 'Error updating video progress' });
   }
 };
 
@@ -2261,75 +2390,287 @@ export const streamLessonVideo = async (req: AuthRequest, res: Response) => {
       }
     }
 
-    if (!lesson.videoUrl) {
+    const requestedVariant = String(req.query.variant || 'explanation').toLowerCase();
+    const targetMediaUrl = requestedVariant === 'homework' ? lesson.homeworkVideoUrl : lesson.videoUrl;
+
+    if (!targetMediaUrl) {
       return res.status(404).json({ message: 'No video attached to this lesson' });
     }
 
-    // Handle Google Drive Video with Native Range Streaming
-    const driveFileId = extractDriveFileId(lesson.videoUrl);
-    if (driveFileId && (lesson.videoUrl.includes('drive.google.com') || lesson.videoUrl.includes('docs.google.com'))) {
-      const upstreamRange = normalizeRangeHeader(req.headers.range);
+    // Phase 2.3: Strict HTTP Range header validation helper
+    const parseByteRange = (
+      rangeHeader: string,
+      fileSize: number
+    ): { start: number; end: number } | 'INVALID' => {
+      if (!/^bytes=\d*-\d*$/i.test(rangeHeader.trim())) return 'INVALID';
+      const raw = rangeHeader.trim().slice('bytes='.length);
+      const [startStr, endStr] = raw.split('-');
+      if (startStr === '' && endStr === '') return 'INVALID';
 
-      let session = await getDriveDirectSession(driveFileId);
-      let upstreamStream = await fetchHttps(session.directUrl, {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Cookie': session.cookies,
-        'Range': upstreamRange
-      });
+      let start: number;
+      let end: number;
+      if (startStr === '') {
+        const suffixLen = Number(endStr);
+        if (!Number.isInteger(suffixLen) || suffixLen <= 0) return 'INVALID';
+        start = Math.max(0, fileSize - suffixLen);
+        end = fileSize - 1;
+      } else {
+        start = Number(startStr);
+        end = endStr === '' ? fileSize - 1 : Number(endStr);
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || start >= fileSize) {
+          return 'INVALID';
+        }
+        if (end >= fileSize) end = fileSize - 1;
+      }
+      return { start, end };
+    };
 
-      // If upstream returned error or HTML confirmation warning (e.g. session expired), clear cache and retry
-      const isHtmlResponse = upstreamStream.headers['content-type']?.includes('text/html');
-      if (isHtmlResponse || (upstreamStream.statusCode && upstreamStream.statusCode >= 400)) {
-        driveSessionCache.delete(driveFileId);
-        session = await getDriveDirectSession(driveFileId);
-        upstreamStream = await fetchHttps(session.directUrl, {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Cookie': session.cookies,
-          'Range': upstreamRange
-        });
+    // Phase 2.4: Unified strict provider classification (no arbitrary substring guessing)
+    const classified = classifyVideoSource(targetMediaUrl);
+
+    if (classified.provider === 'local' && classified.localRelPath) {
+      // Phase 2.4.2 (HIGH-1): Enforce canonical containment, private-directory block (assessment-assets/),
+      // symlink boundary (fs.realpathSync), and strict video-only extension allowlist.
+      const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+      const privateDirs = PRIVATE_UPLOAD_SUBDIRECTORIES.map((d) => path.join(uploadsRoot, d));
+      const segments = parseSafeUploadSegments(classified.localRelPath);
+      if (!segments) {
+        return res.status(400).json({ message: 'Invalid media path', error: 'INVALID_MEDIA_PATH' });
       }
 
-      // If upstream is still HTML or error (e.g. Quota exceeded / Access Denied), do not pipe HTML to <video>
-      if (upstreamStream.headers['content-type']?.includes('text/html') || (upstreamStream.statusCode && upstreamStream.statusCode >= 400)) {
-        return res.status(502).json({
-          message: 'تعذر تشغيل الفيديو من المصدر الخارجي (تم تجاوز حد التحميل أو المصدر غير متاح حالياً).',
-          error: 'UPSTREAM_MEDIA_UNAVAILABLE'
-        });
+      const resolvedFile = path.resolve(uploadsRoot, ...segments);
+      if (resolvedFile === uploadsRoot || !isPathWithin(resolvedFile, uploadsRoot)) {
+        return res.status(403).json({ message: 'Forbidden media path', error: 'FORBIDDEN_MEDIA_PATH' });
+      }
+      if (privateDirs.some((dir) => isPathWithin(resolvedFile, dir))) {
+        return res.status(404).json({ message: 'Video file not found' });
       }
 
-      res.status(upstreamStream.statusCode || 206);
-      res.setHeader('Content-Type', upstreamStream.headers['content-type'] || 'video/mp4');
-      if (upstreamStream.headers['content-length']) res.setHeader('Content-Length', upstreamStream.headers['content-length']);
-      if (upstreamStream.headers['content-range']) res.setHeader('Content-Range', upstreamStream.headers['content-range']);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
+      const ext = path.extname(resolvedFile).toLowerCase();
+      const allowedLocalVideoMimes: Record<string, string> = {
+        '.mp4': 'video/mp4',
+        '.webm': 'video/webm',
+        '.ogg': 'video/ogg',
+        '.mov': 'video/quicktime',
+      };
+      const contentType = allowedLocalVideoMimes[ext];
+      if (!contentType) {
+        return res.status(415).json({ message: 'Unsupported video media type', error: 'UNSUPPORTED_VIDEO_MEDIA_TYPE' });
+      }
 
-      upstreamStream.on('error', (err) => {
-        console.error('Upstream media stream error:', err.message);
-        if (!res.headersSent) {
-          res.status(502).json({ message: 'Stream error', error: err.message });
-        } else {
-          res.end();
+      if (!fs.existsSync(resolvedFile)) {
+        return res.status(404).json({ message: 'Video file not found' });
+      }
+
+      let realRoot = uploadsRoot;
+      let realFile: string;
+      try {
+        realRoot = fs.realpathSync(uploadsRoot);
+        realFile = fs.realpathSync(resolvedFile);
+      } catch {
+        return res.status(404).json({ message: 'Video file not found' });
+      }
+      if (!isPathWithin(realFile, realRoot)) {
+        return res.status(403).json({ message: 'Forbidden media path', error: 'SYMLINK_ESCAPE_BLOCKED' });
+      }
+      const realPrivateDirs = privateDirs.map((d) => {
+        try {
+          return fs.realpathSync(d);
+        } catch {
+          return d;
         }
       });
+      if (realPrivateDirs.some((dir) => isPathWithin(realFile, dir))) {
+        return res.status(404).json({ message: 'Video file not found' });
+      }
 
-      req.on('close', () => {
-        upstreamStream.destroy();
+      const stat = fs.statSync(realFile);
+      if (!stat.isFile() || stat.size <= 0) {
+        return res.status(404).json({ message: 'Video file not found' });
+      }
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+
+      if (req.method === 'HEAD') {
+        res.setHeader('Content-Length', String(stat.size));
+        return res.status(200).end();
+      }
+
+      const rangeHeader = req.headers.range;
+      if (rangeHeader) {
+        const parsed = parseByteRange(rangeHeader, stat.size);
+        if (parsed === 'INVALID') {
+          res.setHeader('Content-Range', `bytes */${stat.size}`);
+          return res.status(416).json({ message: 'Range Not Satisfiable' });
+        }
+        const chunkSize = parsed.end - parsed.start + 1;
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${parsed.start}-${parsed.end}/${stat.size}`);
+        res.setHeader('Content-Length', String(chunkSize));
+
+        const fileStream = fs.createReadStream(realFile, { start: parsed.start, end: parsed.end });
+        res.on('close', () => {
+          if (!res.writableEnded) fileStream.destroy();
+        });
+        fileStream.on('error', () => {
+          if (!res.headersSent) res.status(500).json({ message: 'Error streaming video file' });
+          else res.end();
+        });
+        fileStream.pipe(res);
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Length', String(stat.size));
+      const fullStream = fs.createReadStream(realFile);
+      res.on('close', () => {
+        if (!res.writableEnded) fullStream.destroy();
       });
-
-      upstreamStream.pipe(res);
+      fullStream.on('error', () => {
+        if (!res.headersSent) res.status(500).json({ message: 'Error streaming video file' });
+        else res.end();
+      });
+      fullStream.pipe(res);
       return;
     }
 
-    // HIGH-02: Validate safe https/http URL before redirecting to prevent javascript:/data: or open-redirect injection
-    if (!isSafeContentUrl(lesson.videoUrl) || !/^https?:\/\//i.test(lesson.videoUrl.trim())) {
-      return res.status(400).json({ message: 'Invalid or unsupported video URL' });
+    // Phase 2.4 / 2.4.2: Official Server-Side Google Drive API v3 Streaming (fail-closed if unconfigured)
+    if (classified.provider === 'google-drive' && classified.fileId) {
+      if (!isGoogleDriveApiConfigured()) {
+        return res.status(503).json({
+          message: 'بث فيديوهات Google Drive غير مفعّل على الخادم حالياً (بيانات اعتماد Google Drive API غير مهيأة).',
+          error: 'DRIVE_API_NOT_CONFIGURED',
+        });
+      }
+
+      const abortController = new AbortController();
+      // Phase 2.4.2 (LOW-3): Abort upstream only when client disconnects before response finishes
+      res.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
+      });
+
+      const DRIVE_MAX_OPEN_ENDED_CHUNK_BYTES = 5 * 1024 * 1024; // 5 MB cap for open-ended Range: bytes=start-
+
+      try {
+        const meta = await fetchDriveFileMetadata(classified.fileId, abortController.signal);
+        // Phase 2.4.2 (HIGH-3): Strictly validate metadata MIME type (never reflect untrusted types)
+        const safeMetaMime = validateDriveVideoMimeType(meta.mimeType);
+        if (!safeMetaMime) {
+          return res.status(415).json({
+            message: 'نوع ملف الفيديو غير مدعوم للبث داخل المنصة.',
+            error: 'DRIVE_UNSUPPORTED_MEDIA_TYPE',
+          });
+        }
+
+        res.setHeader('Content-Type', safeMetaMime);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+
+        if (req.method === 'HEAD') {
+          if (meta.size > 0) res.setHeader('Content-Length', String(meta.size));
+          return res.status(200).end();
+        }
+
+        let validatedRange: string | undefined;
+        if (req.headers.range) {
+          const rawRange = req.headers.range.trim();
+          if (meta.size > 0) {
+            const parsed = parseByteRange(rawRange, meta.size);
+            if (parsed === 'INVALID') {
+              res.setHeader('Content-Range', `bytes */${meta.size}`);
+              return res.status(416).json({ message: 'Range Not Satisfiable' });
+            }
+            // Phase 2.4.2 (MEDIUM-4): Cap open-ended range chunks (bytes=start-) to 5 MB
+            const isOpenEnded = /^bytes=\d+-$/.test(rawRange.toLowerCase());
+            const boundedEnd = isOpenEnded
+              ? Math.min(parsed.end, parsed.start + DRIVE_MAX_OPEN_ENDED_CHUNK_BYTES - 1)
+              : parsed.end;
+            validatedRange = `bytes=${parsed.start}-${boundedEnd}`;
+          } else {
+            // Phase 2.4.2 (MEDIUM-4): Reject empty `bytes=-` when file size is unknown
+            const m = rawRange.match(/^bytes=(\d*)-(\d*)$/i);
+            if (!m || (!m[1] && !m[2])) {
+              res.setHeader('Content-Range', 'bytes */*');
+              return res.status(416).json({ message: 'Range Not Satisfiable' });
+            }
+            validatedRange = rawRange;
+          }
+        }
+
+        const driveMedia = await openDriveMediaStream(classified.fileId, validatedRange, abortController.signal);
+        const safeStreamMime = validateDriveVideoMimeType(driveMedia.contentType) || safeMetaMime;
+        if (!safeStreamMime) {
+          driveMedia.stream.destroy();
+          return res.status(415).json({
+            message: 'نوع ملف الفيديو غير مدعوم للبث داخل المنصة.',
+            error: 'DRIVE_UNSUPPORTED_MEDIA_TYPE',
+          });
+        }
+
+        res.status(driveMedia.status);
+        res.setHeader('Content-Type', safeStreamMime);
+        if (driveMedia.contentLength) res.setHeader('Content-Length', driveMedia.contentLength);
+        if (driveMedia.contentRange) res.setHeader('Content-Range', driveMedia.contentRange);
+
+        res.on('close', () => {
+          if (!res.writableEnded) driveMedia.stream.destroy();
+        });
+        driveMedia.stream.on('error', () => {
+          if (!res.headersSent) res.status(502).json({ message: 'تعذر إكمال بث الفيديو من Google Drive.', error: 'DRIVE_STREAM_ERROR' });
+          else res.end();
+        });
+        driveMedia.stream.pipe(res);
+        return;
+      } catch (driveErr: any) {
+        if (driveErr?.name === 'AbortError') {
+          if (!res.headersSent) {
+            return res.status(504).json({ message: 'انتهت مهلة الاتصال بخادم Google Drive.', error: 'DRIVE_UPSTREAM_TIMEOUT' });
+          }
+          return;
+        }
+        if (driveErr?.code === 'DRIVE_UNSUPPORTED_MEDIA_TYPE') {
+          return res.status(415).json({ message: 'نوع ملف الفيديو غير مدعوم للبث داخل المنصة.', error: 'DRIVE_UNSUPPORTED_MEDIA_TYPE' });
+        }
+        if (driveErr?.code === 'DRIVE_FILE_NOT_FOUND') {
+          return res.status(404).json({ message: 'ملف الفيديو غير موجود على Google Drive.', error: 'DRIVE_FILE_NOT_FOUND' });
+        }
+        if (driveErr?.code === 'DRIVE_PERMISSION_DENIED') {
+          return res.status(502).json({ message: 'لا يملك خادم المنصة صلاحية قراءة هذا الملف على Google Drive.', error: 'DRIVE_PERMISSION_DENIED' });
+        }
+        if (driveErr?.code === 'RANGE_NOT_SATISFIABLE') {
+          res.setHeader('Content-Range', driveErr?.contentRange || 'bytes */*');
+          return res.status(416).json({ message: 'Range Not Satisfiable' });
+        }
+        return res.status(502).json({ message: 'تعذر بث الفيديو من Google Drive حالياً.', error: driveErr?.code || 'DRIVE_UPSTREAM_ERROR' });
+      }
     }
-    return res.redirect(lesson.videoUrl.trim());
+
+    if (classified.provider === 'youtube') {
+      return res.status(400).json({
+        message: 'يتم تشغيل فيديوهات YouTube عبر مشغل YouTube الرسمي داخل صفحة الدرس.',
+        error: 'YOUTUBE_REQUIRES_OFFICIAL_EMBED',
+      });
+    }
+
+    if (classified.provider === 'invalid') {
+      return res.status(400).json({ message: 'Invalid media path', error: classified.reason || 'INVALID_MEDIA_SOURCE' });
+    }
+
+    // Phase 2.3/2.4: Never redirect students off-platform to external websites
+    return res.status(400).json({
+      message: 'مصدر الفيديو غير مدعوم للبث الداخلي الآمن. يرجى رفع الفيديو على خادم المنصة أو استخدام مصدر معتمد.',
+      error: 'UNSUPPORTED_IN_PLATFORM_MEDIA_SOURCE',
+    });
   } catch (error: any) {
     console.error('streamLessonVideo Error:', error);
     if (!res.headersSent) {
-      res.status(500).json({ message: 'Error streaming video', error: error.message });
+      res.status(500).json({ message: 'Error streaming video' });
     }
   }
 };

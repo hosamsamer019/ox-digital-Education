@@ -3,18 +3,11 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { Video, FileText, Lock, Calendar, AlertCircle, ArrowRight, ClipboardCheck } from 'lucide-react';
 import { brdEducationService, sanitizeSafeUrl } from '../../services/brdEducation.service';
 import { useAuth } from '../../contexts/AuthContext';
-
-function toEmbedUrl(url?: string | null): string | null {
-  if (!url) return null;
-  const ytMatch = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/))([A-Za-z0-9_-]{6,})/);
-  if (ytMatch) return `https://www.youtube.com/embed/${ytMatch[1]}`;
-  const gdMatch = url.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/);
-  if (gdMatch) return `https://drive.google.com/file/d/${gdMatch[1]}/preview`;
-  return null;
-}
+import { InPlatformVideoPlayer } from '../video/InPlatformVideoPlayer';
 
 export default function BrdUnifiedLecturePage() {
-  const { lessonId } = useParams<{ lessonId: string }>();
+  const { lessonId: routeLessonId, videoId } = useParams<{ lessonId?: string; videoId?: string }>();
+  const lessonId = routeLessonId || videoId;
   const navigate = useNavigate();
   const { user } = useAuth();
   const [lesson, setLesson] = useState<any | null>(null);
@@ -151,63 +144,44 @@ export default function BrdUnifiedLecturePage() {
         <p className="text-xs text-slate-500 mt-1">صفحة المحاضرة الموحدة — فيديو الشرح، فيديو حل الواجب، وملف الواجب PDF</p>
       </div>
 
-      {/* Section 1: Explanation Video */}
+      {/* Section 1: Explanation Video (In-Platform Native Streaming — ZERO external iframes or redirects) */}
       <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
         <h2 className="font-bold text-base flex items-center gap-2">
           <Video className="w-5 h-5 text-[#9e1b1b]" />
           1. فيديو الشرح
         </h2>
-        {lesson.videoUrl ? (
-          toEmbedUrl(lesson.videoUrl) ? (
-            <iframe
-              title="فيديو الشرح"
-              src={toEmbedUrl(lesson.videoUrl)!}
-              className="w-full h-72 sm:h-96 rounded-lg border"
-              allowFullScreen
-            />
-          ) : sanitizeSafeUrl(lesson.videoUrl) ? (
-            <a
-              href={sanitizeSafeUrl(lesson.videoUrl)!}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-sm text-[#9e1b1b] underline break-all"
-            >
-              مشاهدة فيديو الشرح
-            </a>
-          ) : (
-            <p className="text-sm text-amber-700">تم حجب رابط فيديو الشرح لعدم مطابقته لمعايير الأمان.</p>
-          )
+        {lesson.hasVideo || lesson.videoUrl ? (
+          <InPlatformVideoPlayer
+            key={`exp-${lesson.id}`}
+            lessonId={lesson.id}
+            videoProvider={lesson.videoProvider}
+            youtubeVideoId={lesson.youtubeVideoId}
+            sourceUrl={lesson.videoUrl}
+            variant="explanation"
+            title={lesson.title || 'فيديو الشرح'}
+            initialPositionSec={Number(lesson.progress?.[0]?.lastTimestamp) || 0}
+          />
         ) : (
           <p className="text-sm text-slate-500">لا يوجد فيديو شرح مضاف لهذه المحاضرة.</p>
         )}
       </section>
 
-      {/* Section 2: Homework-Solution Video */}
+      {/* Section 2: Homework-Solution Video (In-Platform Native Streaming — ZERO external iframes or redirects) */}
       <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
         <h2 className="font-bold text-base flex items-center gap-2">
           <Video className="w-5 h-5 text-indigo-600" />
           2. فيديو حل الواجب
         </h2>
-        {lesson.homeworkVideoUrl ? (
-          toEmbedUrl(lesson.homeworkVideoUrl) ? (
-            <iframe
-              title="فيديو حل الواجب"
-              src={toEmbedUrl(lesson.homeworkVideoUrl)!}
-              className="w-full h-72 sm:h-96 rounded-lg border"
-              allowFullScreen
-            />
-          ) : sanitizeSafeUrl(lesson.homeworkVideoUrl) ? (
-            <a
-              href={sanitizeSafeUrl(lesson.homeworkVideoUrl)!}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-sm text-indigo-600 underline break-all"
-            >
-              مشاهدة فيديو حل الواجب
-            </a>
-          ) : (
-            <p className="text-sm text-amber-700">تم حجب رابط فيديو حل الواجب لعدم مطابقته لمعايير الأمان.</p>
-          )
+        {lesson.hasHomeworkVideo || lesson.homeworkVideoUrl ? (
+          <InPlatformVideoPlayer
+            key={`hw-${lesson.id}`}
+            lessonId={lesson.id}
+            videoProvider={lesson.homeworkVideoProvider}
+            youtubeVideoId={lesson.homeworkYoutubeVideoId}
+            sourceUrl={lesson.homeworkVideoUrl}
+            variant="homework"
+            title={`حل واجب: ${lesson.title || ''}`}
+          />
         ) : (
           <p className="text-sm text-slate-500">لا يوجد فيديو حل واجب مضاف لهذه المحاضرة.</p>
         )}

@@ -63,11 +63,19 @@ export const BrdSubscriptionService = {
       throw err;
     }
 
-    const defaultPassword = params.password || 'Student@123456';
+    // Phase 2.6.1 (H-3): Never assign hardcoded reusable default passwords.
+    // Generate CSPRNG temporary passwords and enforce mustChangePassword on first login.
+    const usedAutoStudentPassword = !params.password;
+    const defaultPassword = params.password || `${crypto.randomBytes(18).toString('base64url')}!A1`;
     const hashedPassword = await bcrypt.hash(defaultPassword, 10);
 
     const institutionId = teacherRecord.institutionId || creatorUser.institutionId || null;
     const branchId = teacherRecord.branchId || creatorUser.branchId || null;
+
+    // Phase 2.6.1 (POLICY 04 & POLICY 07): New institutional (CENTER_STUDENT) accounts start LOCKED
+    // (fail-closed) until first payment & Primary Manager approval; ONLINE_STUDENT accounts remain separate.
+    const isInstitutionalStudent = params.studentType === 'CENTER_STUDENT';
+    const initialAccessStatus = isInstitutionalStudent ? 'LOCKED' : 'ACTIVE';
 
     return await db.$transaction(async (tx) => {
       let resolvedParentId = params.parentId || null;
@@ -79,13 +87,15 @@ export const BrdSubscriptionService = {
         if (existingParent) {
           resolvedParentId = existingParent.id;
         } else {
-          const parentPass = params.parentPassword || 'Parent@123456';
+          const usedAutoParentPassword = !params.parentPassword;
+          const parentPass = params.parentPassword || `${crypto.randomBytes(18).toString('base64url')}!A1`;
           const hashedParentPass = await bcrypt.hash(parentPass, 10);
           const newParent = await tx.user.create({
             data: {
               name: params.parentName || `ولي أمر ${params.name}`,
               email: pEmail,
               password: hashedParentPass,
+              mustChangePassword: usedAutoParentPassword,
               phone: params.parentPhone || null,
               role: 'PARENT',
               institutionId,
@@ -102,7 +112,9 @@ export const BrdSubscriptionService = {
           name: params.name.trim(),
           email,
           password: hashedPassword,
+          mustChangePassword: usedAutoStudentPassword,
           role: params.studentType,
+          financialAccessStatus: initialAccessStatus as any,
           gradeLevel: params.gradeLevel as any,
           academicLevel: params.academicLevel as any || null,
           educationLevel: params.educationLevel as any || null,
@@ -123,7 +135,7 @@ export const BrdSubscriptionService = {
           teacherId: responsibleTeacherId,
           creatorId: creatorUser.id,
           status: 'ACTIVE',
-          accessStatus: 'ACTIVE'
+          accessStatus: initialAccessStatus as any
         }
       });
 
@@ -869,7 +881,30 @@ export const BrdSubscriptionService = {
       const seqStr = String(counter.lastSequence).padStart(5, '0');
       const receiptNumber = `REC-${branchCode}-${seqStr}`;
 
-      // 3. Create SubscriptionPayment
+      // 3. Phase 2.6.1 (POLICY 02, POLICY 03, C-2, H-2):
+      // - Optional idempotency guard inside transaction
+      // - Create SubscriptionPayment as PENDING_APPROVAL (never auto-activates student!)
+      // - Reflect into authoritative institutional Collection + Cashbox + FinancialAuditEvent atomically
+      const idempotencyKey = (params as any).idempotencyKey as string | undefined;
+      const instId = teacher.institutionId || (accountantUser as any).institutionId || null;
+      if (idempotencyKey && instId) {
+        if (typeof (tx as any).$executeRaw === 'function') {
+          const lockKey = `brd:pay:${instId}:${idempotencyKey}`;
+          await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+        }
+        const existingIdemp = await tx.financialIdempotencyRecord.findUnique({
+          where: {
+            institutionId_idempotencyKey: {
+              institutionId: instId,
+              idempotencyKey
+            }
+          }
+        });
+        if (existingIdemp) {
+          return existingIdemp.responsePayload as any;
+        }
+      }
+
       const payment = await tx.subscriptionPayment.create({
         data: {
           branchId: accountantUser.branchId as string,
@@ -877,13 +912,12 @@ export const BrdSubscriptionService = {
           accountantId: accountantUser.id,
           totalAmount: amount,
           receivingMethod,
-          status: 'CONFIRMED',
+          status: 'PENDING_APPROVAL',
           notes: notes || null
         }
       });
 
-      // 4. Create Payment Items and update Subscriptions
-      const now = new Date();
+      // 4. Create Payment Items (subscriptions remain UNPAID until Primary Manager approves)
       for (const sub of subscriptions) {
         const netDue = Math.max(0, sub.amountDue - sub.discountAmount);
         await tx.subscriptionPaymentItem.create({
@@ -895,18 +929,9 @@ export const BrdSubscriptionService = {
             amount: netDue
           }
         });
-
-        await tx.studentMonthlySubscription.update({
-          where: { id: sub.id },
-          data: {
-            status: 'PAID',
-            amountPaid: netDue,
-            paidAt: now
-          }
-        });
       }
 
-      // 5. Create BranchSequentialReceipt
+      // 5. Create BranchSequentialReceipt (preserved permanently)
       const monthsCoveredStr = months.map(m => `${m.month}/${m.year}`).join(', ');
       const receipt = await tx.branchSequentialReceipt.create({
         data: {
@@ -924,52 +949,619 @@ export const BrdSubscriptionService = {
         }
       });
 
-      // 6. Recalculate Student-Teacher Access Status & Reopen Immediately (Section 7.4)
-      await tx.studentTeacher.update({
-        where: { studentId_teacherId: { studentId, teacherId } },
-        data: { accessStatus: 'ACTIVE' }
-      });
+      // 6. POLICY 02: Mirror into authoritative Institutional Collection + Branch Cashbox (zero duplicate credit)
+      let mirroredCollectionId: string | null = null;
+      if (instId) {
+        const mappedMethod = receivingMethod === 'CASH'
+          ? 'CASH'
+          : receivingMethod === 'BANK_TRANSFER'
+            ? 'BANK_TRANSFER'
+            : 'OTHER';
+        let activeCashbox: any = null;
+        if (mappedMethod === 'CASH') {
+          activeCashbox = await tx.cashbox.findFirst({
+            where: {
+              institutionId: instId,
+              branchId: accountantUser.branchId as string,
+              status: 'ACTIVE',
+              deletedAt: null
+            }
+          });
+          if (activeCashbox) {
+            const updatedCashbox = await tx.cashbox.update({
+              where: { id: activeCashbox.id },
+              data: { currentBalance: { increment: amount } }
+            });
+            await tx.cashboxTransaction.create({
+              data: {
+                institutionId: instId,
+                branchId: accountantUser.branchId as string,
+                cashboxId: activeCashbox.id,
+                type: 'COLLECTION',
+                amount,
+                balanceAfter: updatedCashbox.currentBalance,
+                businessDate: new Date().toISOString().slice(0, 10),
+                actorUserId: accountantUser.id,
+                actorRole: 'ACCOUNTANT',
+                referenceType: 'BRD_SUBSCRIPTION_PAYMENT',
+                referenceId: payment.id,
+                notes: `[BRD_PAYMENT:${payment.id}] Receipt #${receiptNumber} - ${monthsCoveredStr}`,
+                status: 'POSTED'
+              }
+            });
+          }
+        }
 
-      // 7. Audit Log
+        const mirroredCollection = await tx.collection.create({
+          data: {
+            institutionId: instId,
+            branchId: accountantUser.branchId as string,
+            cashboxId: activeCashbox ? activeCashbox.id : null,
+            cashierUserId: accountantUser.id,
+            studentId,
+            receiptNumber,
+            amountCollected: amount,
+            allocatedAmount: amount,
+            unallocatedAmount: 0,
+            paymentMethod: mappedMethod as any,
+            status: 'COLLECTED',
+            notes: `[BRD_PAYMENT:${payment.id}] ${notes || monthsCoveredStr}`,
+            receiptPdfUrl: `/storage/receipts/${receiptNumber}.pdf`
+          }
+        });
+        mirroredCollectionId = mirroredCollection.id;
+
+        await tx.financialAuditEvent.create({
+          data: {
+            institutionId: instId,
+            branchId: accountantUser.branchId as string,
+            actorUserId: accountantUser.id,
+            actorRole: 'ACCOUNTANT',
+            entityType: 'SUBSCRIPTION_PAYMENT',
+            entityId: payment.id,
+            action: 'BRD_PAYMENT_RECORDED_PENDING_APPROVAL',
+            afterState: {
+              paymentId: payment.id,
+              collectionId: mirroredCollectionId,
+              receiptNumber,
+              studentId,
+              teacherId,
+              amount,
+              receivingMethod,
+              monthsCovered: monthsCoveredStr,
+              status: 'PENDING_APPROVAL'
+            },
+            reason: notes || `BRD subscription payment #${receiptNumber} pending manager approval`
+          }
+        });
+      }
+
+      // 7. Audit Log (student remains locked/restricted until Primary Manager approval)
       await tx.studentAuditLog.create({
         data: {
           studentId,
-          eventType: 'PAYMENT_RECORDED',
+          eventType: 'PAYMENT_RECORDED_PENDING_APPROVAL',
           actorId: accountantUser.id,
           actorRole: 'ACCOUNTANT',
           details: {
             paymentId: payment.id,
+            collectionId: mirroredCollectionId,
             receiptNumber,
             teacherId,
             teacherName: teacher.name,
             amount,
             receivingMethod,
-            monthsCovered: monthsCoveredStr
+            monthsCovered: monthsCoveredStr,
+            requiresManagerApproval: true
           }
         }
       });
 
-      // 8. Async Notifications (dispatched post-commit)
-      setImmediate(() => {
-        BrdNotificationService.notifyPaymentAndReceipt({
-          receiptNumber,
-          studentId,
-          studentName: student.name,
-          teacherId,
-          teacherName: teacher.name,
-          parentId: student.parentId,
-          amount,
-          monthsCovered: monthsCoveredStr,
-          receivingMethod,
-          institutionId: teacher.institutionId || ''
-        }).catch(e => logger.error(`Notification failed for payment: ${e.message}`));
-      });
-
-      return {
+      const responsePayload = {
         payment: { ...payment, amount: payment.totalAmount },
         receipt,
-        accessStatus: 'ACTIVE'
+        collectionId: mirroredCollectionId,
+        accessStatus: 'PENDING_APPROVAL',
+        requiresManagerApproval: true
       };
+
+      if (idempotencyKey && instId) {
+        await tx.financialIdempotencyRecord.create({
+          data: {
+            institutionId: instId,
+            idempotencyKey,
+            requestHash: crypto.createHash('sha256').update(JSON.stringify({ studentId, teacherId, months, amount, receivingMethod })).digest('hex'),
+            operationType: 'BRD_SUBSCRIPTION_PAYMENT',
+            responsePayload: responsePayload as any,
+            statusCode: 201,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+          }
+        });
+      }
+
+      return responsePayload;
+    });
+  },
+
+  /**
+   * Phase 2.6.1 (POLICY 03 / POLICY 06 / C-2): Primary Manager approves a pending BRD subscription payment.
+   * - Enforces anti-self-approval (managerUser.id !== payment.accountantId).
+   * - Marks linked monthly subscriptions PAID.
+   * - Restores ACTIVE access ONLY if ALL overdue months & overdue obligations are cleared (POLICY 06).
+   */
+  async approveSubscriptionPayment(
+    paymentId: string,
+    managerUser: { id: string; role: string; isPrimaryManager?: boolean; institutionId?: string | null },
+    notes?: string
+  ) {
+    const roleUpper = (managerUser.role || '').toUpperCase();
+    if (!((roleUpper === 'ADMIN' || roleUpper === 'PRIMARY_MANAGER') && managerUser.isPrimaryManager === true)) {
+      const err: any = new Error('Forbidden: Only the canonical Primary Manager may approve subscription payments');
+      err.status = 403;
+      err.code = 'PRIMARY_MANAGER_APPROVAL_REQUIRED';
+      throw err;
+    }
+
+    return await db.$transaction(async (tx) => {
+      if (typeof (tx as any).$executeRaw === 'function') {
+        const lockKey = `brd:approve:${paymentId}`;
+        await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+      }
+
+      const payment = await tx.subscriptionPayment.findUnique({
+        where: { id: paymentId },
+        include: {
+          items: { include: { subscription: true } },
+          student: { select: { id: true, role: true, institutionId: true, financialAccessStatus: true } },
+          receipt: true
+        }
+      });
+
+      if (!payment || (managerUser.institutionId && payment.student?.institutionId !== managerUser.institutionId)) {
+        const err: any = new Error('Subscription payment not found');
+        err.status = 404;
+        throw err;
+      }
+
+      if (payment.accountantId === managerUser.id) {
+        const err: any = new Error('Forbidden: Self-approval of subscription payments is prohibited');
+        err.status = 403;
+        err.code = 'SELF_APPROVAL_PROHIBITED';
+        throw err;
+      }
+
+      if (payment.status !== 'PENDING_APPROVAL') {
+        const err: any = new Error(`Payment cannot be approved from state '${payment.status}'`);
+        err.status = 409;
+        err.code = 'INVALID_PAYMENT_STATE';
+        throw err;
+      }
+
+      const now = new Date();
+      const updatedPayment = await tx.subscriptionPayment.update({
+        where: { id: payment.id },
+        data: { status: 'CONFIRMED' }
+      });
+
+      const teacherIds = new Set<string>();
+      for (const item of payment.items) {
+        if (item.subscription?.teacherId) {
+          teacherIds.add(item.subscription.teacherId);
+        }
+        await tx.studentMonthlySubscription.update({
+          where: { id: item.subscriptionId },
+          data: {
+            status: 'PAID',
+            amountPaid: item.amount,
+            paidAt: now
+          }
+        });
+      }
+
+      // POLICY 06: Check ALL overdue months (current & past) + overdue institutional obligations
+      const currentYear = now.getFullYear();
+      const currentMonth = now.getMonth() + 1;
+      let resolvedAccessStatus: 'ACTIVE' | 'LOCKED' | 'RESTRICTED' = 'ACTIVE';
+
+      for (const teacherId of teacherIds) {
+        const remainingOverdueSubs = await tx.studentMonthlySubscription.findMany({
+          where: {
+            studentId: payment.studentId,
+            teacherId,
+            status: { not: 'PAID' },
+            OR: [
+              { billingYear: { lt: currentYear } },
+              { billingYear: currentYear, billingMonth: { lte: currentMonth } }
+            ]
+          },
+          select: { id: true }
+        });
+
+        const remainingOverdueObligations = payment.student?.institutionId
+          ? await tx.studentObligation.findMany({
+              where: {
+                studentId: payment.studentId,
+                institutionId: payment.student.institutionId,
+                status: { in: ['PENDING', 'PARTIALLY_PAID', 'OVERDUE'] },
+                dueDate: { lte: now }
+              },
+              select: { id: true }
+            })
+          : [];
+
+        if (remainingOverdueSubs.length === 0 && remainingOverdueObligations.length === 0) {
+          await tx.studentTeacher.update({
+            where: { studentId_teacherId: { studentId: payment.studentId, teacherId } },
+            data: { accessStatus: 'ACTIVE' }
+          });
+        } else {
+          resolvedAccessStatus = remainingOverdueSubs.length > 0 ? 'LOCKED' : 'RESTRICTED';
+        }
+      }
+
+      if (resolvedAccessStatus === 'ACTIVE') {
+        await tx.user.update({
+          where: { id: payment.studentId },
+          data: { financialAccessStatus: 'ACTIVE' }
+        });
+      }
+
+      await tx.studentAuditLog.create({
+        data: {
+          studentId: payment.studentId,
+          eventType: 'PAYMENT_APPROVED',
+          actorId: managerUser.id,
+          actorRole: 'PRIMARY_MANAGER',
+          details: {
+            paymentId: payment.id,
+            receiptNumber: payment.receipt?.receiptNumber,
+            amount: payment.totalAmount,
+            resolvedAccessStatus,
+            notes: notes || null
+          }
+        }
+      });
+
+      if (payment.student?.institutionId) {
+        await tx.financialAuditEvent.create({
+          data: {
+            institutionId: payment.student.institutionId,
+            branchId: payment.branchId,
+            actorUserId: managerUser.id,
+            actorRole: 'PRIMARY_MANAGER',
+            entityType: 'SUBSCRIPTION_PAYMENT',
+            entityId: payment.id,
+            action: 'BRD_PAYMENT_APPROVED',
+            beforeState: { status: 'PENDING_APPROVAL' },
+            afterState: { status: 'CONFIRMED', resolvedAccessStatus },
+            reason: notes || `Approved BRD payment ${payment.id}`
+          }
+        });
+      }
+
+      return {
+        payment: updatedPayment,
+        resolvedAccessStatus
+      };
+    });
+  },
+
+  /**
+   * Phase 2.6.1 (POLICY 05 / C-4): Accountant requests cancellation of a BRD payment.
+   */
+  async requestBrdPaymentCancellation(
+    paymentId: string,
+    accountantUser: { id: string; role: string; branchId?: string | null; institutionId?: string | null },
+    reason: string
+  ) {
+    if ((accountantUser.role || '').toUpperCase() !== 'ACCOUNTANT') {
+      const err: any = new Error('Forbidden: Only an Accountant may request BRD payment cancellation');
+      err.status = 403;
+      err.code = 'ACCOUNTANT_CANCELLATION_REQUEST_ONLY';
+      throw err;
+    }
+    if (!reason || !reason.trim()) {
+      const err: any = new Error('Cancellation reason is required');
+      err.status = 400;
+      throw err;
+    }
+
+    return await db.$transaction(async (tx) => {
+      if (typeof (tx as any).$executeRaw === 'function') {
+        const lockKey = `brd:cancelreq:${paymentId}`;
+        await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+      }
+
+      const payment = await tx.subscriptionPayment.findUnique({
+        where: { id: paymentId },
+        include: { student: { select: { id: true, institutionId: true } } }
+      });
+
+      if (!payment || (accountantUser.institutionId && payment.student?.institutionId !== accountantUser.institutionId)) {
+        const err: any = new Error('Subscription payment not found');
+        err.status = 404;
+        throw err;
+      }
+      if (accountantUser.branchId && payment.branchId !== accountantUser.branchId) {
+        const err: any = new Error('Forbidden: Cross-branch cancellation request denied');
+        err.status = 403;
+        throw err;
+      }
+      if (payment.status === 'CANCELLED') {
+        const err: any = new Error('Payment is already cancelled');
+        err.status = 409;
+        err.code = 'ALREADY_CANCELLED';
+        throw err;
+      }
+
+      const instId = payment.student?.institutionId || accountantUser.institutionId;
+      if (!instId) {
+        const err: any = new Error('Missing institution context');
+        err.status = 400;
+        throw err;
+      }
+
+      const existingReq = await tx.financialAdjustment.findFirst({
+        where: {
+          institutionId: instId,
+          type: 'REFUND_REQUEST',
+          status: 'PENDING_APPROVAL',
+          reason: { contains: `[BRD_CANCEL:${payment.id}]` }
+        }
+      });
+      if (existingReq) {
+        const err: any = new Error('A pending cancellation request already exists for this payment');
+        err.status = 409;
+        err.code = 'DUPLICATE_CANCELLATION_REQUEST';
+        throw err;
+      }
+
+      let account = await tx.studentFinancialAccount.findFirst({
+        where: { institutionId: instId, studentId: payment.studentId }
+      });
+      if (!account) {
+        account = await tx.studentFinancialAccount.create({
+          data: {
+            institutionId: instId,
+            studentId: payment.studentId,
+            accountNumber: `AR-${payment.studentId.slice(0, 8).toUpperCase()}`,
+            currency: 'EGP',
+            status: 'ACTIVE'
+          }
+        });
+      }
+
+      const adjustment = await tx.financialAdjustment.create({
+        data: {
+          institutionId: instId,
+          branchId: payment.branchId,
+          accountId: account.id,
+          studentId: payment.studentId,
+          adjustmentNumber: `ADJ-BRD-${Date.now().toString().slice(-6)}-${crypto.randomInt(100, 999)}`,
+          type: 'REFUND_REQUEST',
+          amount: payment.totalAmount,
+          reason: `[BRD_CANCEL:${payment.id}] ${reason.trim()}`,
+          status: 'PENDING_APPROVAL',
+          preparedById: accountantUser.id
+        }
+      });
+
+      await tx.financialAuditEvent.create({
+        data: {
+          institutionId: instId,
+          branchId: payment.branchId,
+          actorUserId: accountantUser.id,
+          actorRole: 'ACCOUNTANT',
+          entityType: 'SUBSCRIPTION_PAYMENT',
+          entityId: payment.id,
+          action: 'BRD_CANCELLATION_REQUESTED',
+          afterState: { adjustmentId: adjustment.id, amount: payment.totalAmount },
+          reason: reason.trim()
+        }
+      });
+
+      return adjustment;
+    });
+  },
+
+  /**
+   * Phase 2.6.1 (POLICY 05 / C-4): Primary Manager approves or rejects a BRD cancellation request.
+   * Preserves original payment & receipt, posts compensating cashbox entry, reverts subscriptions,
+   * and recalculates/re-locks student access atomically.
+   */
+  async reviewBrdPaymentCancellation(
+    paymentId: string,
+    managerUser: { id: string; role: string; isPrimaryManager?: boolean; institutionId?: string | null },
+    decision: 'APPROVE' | 'REJECT',
+    cancellationReason: string
+  ) {
+    const roleUpper = (managerUser.role || '').toUpperCase();
+    if (!((roleUpper === 'ADMIN' || roleUpper === 'PRIMARY_MANAGER') && managerUser.isPrimaryManager === true)) {
+      const err: any = new Error('Forbidden: Only the canonical Primary Manager may approve or reject BRD cancellations');
+      err.status = 403;
+      err.code = 'PRIMARY_MANAGER_APPROVAL_REQUIRED';
+      throw err;
+    }
+
+    return await db.$transaction(async (tx) => {
+      if (typeof (tx as any).$executeRaw === 'function') {
+        const lockKey = `brd:cancel:${paymentId}`;
+        await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+      }
+
+      const payment = await tx.subscriptionPayment.findUnique({
+        where: { id: paymentId },
+        include: {
+          items: { include: { subscription: true } },
+          student: { select: { id: true, institutionId: true } },
+          receipt: true
+        }
+      });
+
+      if (!payment || (managerUser.institutionId && payment.student?.institutionId !== managerUser.institutionId)) {
+        const err: any = new Error('Subscription payment not found');
+        err.status = 404;
+        throw err;
+      }
+
+      if (payment.status === 'CANCELLED') {
+        const err: any = new Error('Payment is already cancelled');
+        err.status = 409;
+        err.code = 'ALREADY_CANCELLED';
+        throw err;
+      }
+
+      const instId = payment.student?.institutionId || managerUser.institutionId;
+      const pendingReq = instId
+        ? await tx.financialAdjustment.findFirst({
+            where: {
+              institutionId: instId,
+              type: 'REFUND_REQUEST',
+              status: 'PENDING_APPROVAL',
+              reason: { contains: `[BRD_CANCEL:${payment.id}]` }
+            }
+          })
+        : null;
+
+      if (!pendingReq) {
+        const err: any = new Error('No pending Accountant cancellation request found for this payment');
+        err.status = 404;
+        err.code = 'CANCELLATION_REQUEST_REQUIRED';
+        throw err;
+      }
+
+      if (pendingReq.preparedById === managerUser.id) {
+        const err: any = new Error('Forbidden: Self-approval of cancellation requests is prohibited');
+        err.status = 403;
+        err.code = 'SELF_APPROVAL_PROHIBITED';
+        throw err;
+      }
+
+      const now = new Date();
+      if (decision === 'REJECT') {
+        const rejectedAdj = await tx.financialAdjustment.update({
+          where: { id: pendingReq.id },
+          data: { status: 'REJECTED', approvedById: managerUser.id, approvedAt: now }
+        });
+        if (instId) {
+          await tx.financialAuditEvent.create({
+            data: {
+              institutionId: instId,
+              branchId: payment.branchId,
+              actorUserId: managerUser.id,
+              actorRole: 'PRIMARY_MANAGER',
+              entityType: 'SUBSCRIPTION_PAYMENT',
+              entityId: payment.id,
+              action: 'BRD_CANCELLATION_REJECTED',
+              afterState: { adjustmentId: rejectedAdj.id, decision: 'REJECT' },
+              reason: cancellationReason
+            }
+          });
+        }
+        return { decision: 'REJECT', adjustment: rejectedAdj, payment };
+      }
+
+      // APPROVE: Preserve original payment & receipt, mark CANCELLED, revert subscriptions, post compensating cashbox entry, re-lock access
+      const approvedAdj = await tx.financialAdjustment.update({
+        where: { id: pendingReq.id },
+        data: { status: 'APPROVED', approvedById: managerUser.id, approvedAt: now }
+      });
+
+      const cancelledPayment = await tx.subscriptionPayment.update({
+        where: { id: payment.id },
+        data: {
+          status: 'CANCELLED',
+          cancelledAt: now,
+          cancelledById: managerUser.id,
+          cancellationReason
+        }
+      });
+
+      const teacherIds = new Set<string>();
+      for (const item of payment.items) {
+        if (item.subscription?.teacherId) teacherIds.add(item.subscription.teacherId);
+        await tx.studentMonthlySubscription.update({
+          where: { id: item.subscriptionId },
+          data: { status: 'UNPAID', amountPaid: 0, paidAt: null }
+        });
+      }
+
+      // Post compensating cashbox reversal if cash was originally collected
+      if (instId && payment.receivingMethod === 'CASH') {
+        const cashbox = await tx.cashbox.findFirst({
+          where: { institutionId: instId, branchId: payment.branchId, status: 'ACTIVE', deletedAt: null }
+        });
+        if (cashbox) {
+          const updatedCashbox = await tx.cashbox.update({
+            where: { id: cashbox.id },
+            data: { currentBalance: { decrement: payment.totalAmount } }
+          });
+          await tx.cashboxTransaction.create({
+            data: {
+              institutionId: instId,
+              branchId: payment.branchId,
+              cashboxId: cashbox.id,
+              type: 'COLLECTION_REVERSED',
+              amount: payment.totalAmount,
+              balanceAfter: updatedCashbox.currentBalance,
+              businessDate: now.toISOString().slice(0, 10),
+              actorUserId: managerUser.id,
+              actorRole: 'PRIMARY_MANAGER',
+              referenceType: 'BRD_SUBSCRIPTION_CANCELLATION',
+              referenceId: approvedAdj.id,
+              notes: `Compensating reversal for BRD payment ${payment.id} (${cancellationReason})`,
+              status: 'POSTED'
+            }
+          });
+        }
+      }
+
+      // POLICY 05 & POLICY 06: Re-lock student access on cancelled payment
+      for (const teacherId of teacherIds) {
+        await tx.studentTeacher.update({
+          where: { studentId_teacherId: { studentId: payment.studentId, teacherId } },
+          data: { accessStatus: 'LOCKED' }
+        });
+      }
+      await tx.user.update({
+        where: { id: payment.studentId },
+        data: { financialAccessStatus: 'RESTRICTED' }
+      });
+
+      await tx.studentAuditLog.create({
+        data: {
+          studentId: payment.studentId,
+          eventType: 'PAYMENT_CANCELLED',
+          actorId: managerUser.id,
+          actorRole: 'PRIMARY_MANAGER',
+          details: {
+            paymentId: payment.id,
+            adjustmentId: approvedAdj.id,
+            requestedById: pendingReq.preparedById,
+            amount: payment.totalAmount,
+            reason: cancellationReason
+          }
+        }
+      });
+
+      if (instId) {
+        await tx.financialAuditEvent.create({
+          data: {
+            institutionId: instId,
+            branchId: payment.branchId,
+            actorUserId: managerUser.id,
+            actorRole: 'PRIMARY_MANAGER',
+            entityType: 'SUBSCRIPTION_PAYMENT',
+            entityId: payment.id,
+            action: 'BRD_PAYMENT_CANCELLED',
+            beforeState: { status: payment.status },
+            afterState: { status: 'CANCELLED', adjustmentId: approvedAdj.id, accessStatus: 'LOCKED' },
+            reason: cancellationReason
+          }
+        });
+      }
+
+      return { decision: 'APPROVE', adjustment: approvedAdj, payment: cancelledPayment };
     });
   },
 

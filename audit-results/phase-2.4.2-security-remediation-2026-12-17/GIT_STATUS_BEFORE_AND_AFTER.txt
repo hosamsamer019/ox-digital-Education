@@ -1,0 +1,93 @@
+﻿# Phase 2.4.2 — Git Status Before and After (2026-12-17)
+Branch: main
+HEAD: 2d4fdb38996976ef2b6fba963a10665d5320c246
+
+## Diff
+=>  M apps/frontend/src/app/components/student-center/StudentCenterDashboard.tsx
+=>  M apps/frontend/src/app/components/student-online/StudentOnlineDashboard.tsx
+=>  M apps/frontend/src/app/components/teacher/TeacherBrdContentManagerPage.tsx
+=>  M apps/frontend/src/app/components/video/UnifiedVideoPlayer.tsx
+=> ?? apps/frontend/src/app/test/Phase242SecurityRemediation.test.tsx
+=> ?? audit-results/phase-2.4.2-security-remediation-2026-12-17/
+=> ?? services/course-service/phase2_4_2_security_remediation.test.ts
+
+## BEFORE
+## main...origin/main
+ M apps/frontend/src/app/components/shared/AccountSettingsPage.tsx
+ M apps/frontend/src/app/components/shared/SharedLayout.tsx
+ M apps/frontend/src/app/components/student-shared/BrdUnifiedLecturePage.tsx
+ M apps/frontend/src/app/components/teacher/TeacherStudentsPage.tsx
+ M apps/frontend/src/app/contexts/AuthContext.tsx
+ M apps/frontend/src/app/services/api.ts
+ M apps/frontend/src/app/services/course.service.ts
+ M services/analytics-service/src/controllers/analytics.controller.ts
+ M services/course-service/src/controllers/course.controller.ts
+ M services/course-service/src/routes/course.routes.ts
+ M services/user-service/src/controllers/brdSubscription.controller.ts
+ M services/user-service/src/controllers/user.controller.ts
+ M services/user-service/src/routes/brdSubscription.routes.ts
+?? apps/frontend/src/app/components/shared/AuthenticatedAvatar.tsx
+?? apps/frontend/src/app/components/video/InPlatformVideoPlayer.tsx
+?? apps/frontend/src/app/components/video/YouTubeOfficialEmbed.tsx
+?? apps/frontend/src/app/test/Phase22AvatarAuth.test.tsx
+?? apps/frontend/src/app/test/Phase23InPlatformVideoPlayer.test.tsx
+?? apps/frontend/src/app/test/Phase24UnifiedDriveYouTubePlayer.test.tsx
+?? apps/frontend/src/app/utils/videoProvider.ts
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/
+?? services/analytics-service/test/phase2_1_runtime_stabilization.test.ts
+?? services/course-service/phase2_3_video_streaming.test.ts
+?? services/course-service/phase2_4_drive_and_classifier.test.ts
+?? services/course-service/src/services/googleDriveStream.service.ts
+?? services/course-service/src/services/videoProvider.service.ts
+?? services/user-service/test/phase2_1_runtime_stabilization.test.ts
+?? services/user-service/test/phase2_2_avatar_security.test.ts
+
+## AFTER
+## main...origin/main
+ M apps/frontend/src/app/components/shared/AccountSettingsPage.tsx
+ M apps/frontend/src/app/components/shared/SharedLayout.tsx
+ M apps/frontend/src/app/components/student-center/StudentCenterDashboard.tsx
+ M apps/frontend/src/app/components/student-online/StudentOnlineDashboard.tsx
+ M apps/frontend/src/app/components/student-shared/BrdUnifiedLecturePage.tsx
+ M apps/frontend/src/app/components/teacher/TeacherBrdContentManagerPage.tsx
+ M apps/frontend/src/app/components/teacher/TeacherStudentsPage.tsx
+ M apps/frontend/src/app/components/video/UnifiedVideoPlayer.tsx
+ M apps/frontend/src/app/contexts/AuthContext.tsx
+ M apps/frontend/src/app/services/api.ts
+ M apps/frontend/src/app/services/course.service.ts
+ M services/analytics-service/src/controllers/analytics.controller.ts
+ M services/course-service/src/controllers/course.controller.ts
+ M services/course-service/src/routes/course.routes.ts
+ M services/user-service/src/controllers/brdSubscription.controller.ts
+ M services/user-service/src/controllers/user.controller.ts
+ M services/user-service/src/routes/brdSubscription.routes.ts
+?? apps/frontend/src/app/components/shared/AuthenticatedAvatar.tsx
+?? apps/frontend/src/app/components/video/InPlatformVideoPlayer.tsx
+?? apps/frontend/src/app/components/video/YouTubeOfficialEmbed.tsx
+?? apps/frontend/src/app/test/Phase22AvatarAuth.test.tsx
+?? apps/frontend/src/app/test/Phase23InPlatformVideoPlayer.test.tsx
+?? apps/frontend/src/app/test/Phase242SecurityRemediation.test.tsx
+?? apps/frontend/src/app/test/Phase24UnifiedDriveYouTubePlayer.test.tsx
+?? apps/frontend/src/app/utils/videoProvider.ts
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/
+?? services/analytics-service/test/phase2_1_runtime_stabilization.test.ts
+?? services/course-service/phase2_3_video_streaming.test.ts
+?? services/course-service/phase2_4_2_security_remediation.test.ts
+?? services/course-service/phase2_4_drive_and_classifier.test.ts
+?? services/course-service/src/services/googleDriveStream.service.ts
+?? services/course-service/src/services/videoProvider.service.ts
+?? services/user-service/test/phase2_1_runtime_stabilization.test.ts
+?? services/user-service/test/phase2_2_avatar_security.test.ts

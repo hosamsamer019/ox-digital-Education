@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { brdSubscriptionService, TeacherStudentItem } from '../../services/brdSubscription.service';
+import { AuthenticatedAvatar } from '../shared/AuthenticatedAvatar';
 
 const gradeLabels: Record<string, string> = {
   PREP_1: 'الصف الأول الإعدادي',
@@ -345,12 +346,13 @@ export default function TeacherStudentsPage() {
                   <tr key={student.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition">
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-3">
-                        <div className="size-8 rounded-full bg-slate-200 dark:bg-slate-800 flex items-center justify-center font-bold text-xs text-foreground">
-                          {student.profilePictureUrl ? (
-                            <img src={student.profilePictureUrl} alt={student.name} className="size-8 rounded-full object-cover" />
-                          ) : (
-                            student.name.charAt(0)
-                          )}
+                        <div className="size-8 rounded-full bg-slate-200 dark:bg-slate-800 flex items-center justify-center font-bold text-xs text-foreground overflow-hidden">
+                          <AuthenticatedAvatar
+                            src={student.profilePictureUrl}
+                            alt={student.name}
+                            className="size-8 rounded-full object-cover"
+                            fallback={<>{student.name.charAt(0)}</>}
+                          />
                         </div>
                         <div>
                           <p className={`font-semibold ${textPrimary}`}>{student.name}</p>

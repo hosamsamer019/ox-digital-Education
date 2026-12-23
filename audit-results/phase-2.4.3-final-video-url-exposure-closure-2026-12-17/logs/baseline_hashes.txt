@@ -1,0 +1,6 @@
+﻿9331550A3C12D00AEBE6E6B824EF4E5039ECB5014F6C3038EA56731ACD1ED131  services\course-service\src\controllers\course.controller.ts
+BC22CFE83688CADE32167BC9E543E573B00425FBE925F4D529B66AA4A0516E71  services\course-service\src\controllers\brdEducation.controller.ts
+F80588C02082BE6AE63C15856313655ED10718FB78FF8EA936E52A48B1CEEF8A  services\course-service\src\services\videoProvider.service.ts
+940890C31DD512A80C59659B28F1760361838E398FC1B905482D5FB69CCBE229  apps\frontend\src\app\components\student-center\LessonsPage.tsx
+5FDB57E039B5B915B37426546B5B06A7D71305F6B68264D1887F7028262C3556  apps\frontend\src\app\components\student-center\VideosPage.tsx
+BDF261515C439E606EF4F9DC413BB2D0C1AA69FF7135CA35423847AC3029FF7A  apps\frontend\src\app\components\student-online\VideosPage.tsx

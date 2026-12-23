@@ -3,6 +3,7 @@ import { db } from '../../../../packages/database/src/index.js';
 import { AuthRequest, isAuthorizedPrimaryManager } from '../middlewares/auth.middleware.js';
 import { BrdSubscriptionService } from '../services/brdSubscription.service.js';
 import { runBrdDailyLockEvaluation, getCairoDateInfo } from '../jobs/brdDailyLock.scheduler.js';
+import { resolveAuthoritativeFinancialAccess } from '@shared/utils';
 import path from 'path';
 import fs from 'fs';
 import zlib from 'zlib';
@@ -256,38 +257,11 @@ export function resolveAuthoritativeAccessStatus(
   linkStatus?: string | null,
   financialStatus?: string | null
 ): 'ACTIVE' | 'GRACE_PERIOD' | 'LOCKED' | 'RESTRICTED' {
-  const normLink = linkStatus ? String(linkStatus).trim().toUpperCase() : null;
-  const normFin = financialStatus ? String(financialStatus).trim().toUpperCase() : null;
-
-  // 1. Absolute highest lock precedence
-  if (normFin === 'LOCKED' || normLink === 'LOCKED') {
-    return 'LOCKED';
-  }
-
-  // 2. Monthly fee restriction precedence (DEF-IIDD-001)
-  if (normFin === 'RESTRICTED' || normLink === 'RESTRICTED') {
-    return 'RESTRICTED';
-  }
-
-  // 3. Grace period precedence
-  if (normFin === 'GRACE_PERIOD' || normLink === 'GRACE_PERIOD') {
-    return 'GRACE_PERIOD';
-  }
-
-  // Known valid non-blocking statuses
-  const isLinkActive = normLink === 'ACTIVE';
-  const isFinActive = normFin === 'ACTIVE';
-
-  // 4. ACTIVE only when supported by authoritative data
-  if (
-    (isLinkActive && (isFinActive || normFin === null)) ||
-    (isFinActive && (isLinkActive || normLink === null))
-  ) {
-    return 'ACTIVE';
-  }
-
-  // 5. Fail-Closed: Missing (both null/undefined/empty) or unknown/corrupted values resolve to LOCKED
-  return 'LOCKED';
+  // Phase 2.6.1 (POLICY 01 / C-1): Delegate to the single authoritative resolver in @shared/utils
+  // preserving identical precedence: LOCKED > RESTRICTED > GRACE_PERIOD > ACTIVE (fail-closed on missing/invalid)
+  const effectiveUserFin = financialStatus ?? linkStatus;
+  const linkObj = linkStatus ? { status: 'ACTIVE', accessStatus: linkStatus } : null;
+  return resolveAuthoritativeFinancialAccess('CENTER_STUDENT', effectiveUserFin, linkObj).effectiveStatus;
 }
 
 /**
@@ -1641,25 +1615,111 @@ export const BrdSubscriptionController = {
       if (!institutionId) {
         return res.status(401).json({ message: 'Unauthorized: Missing institution context' });
       }
-      const paymentRecord = await db.subscriptionPayment.findUnique({
-        where: { id: paymentId },
-        include: { student: { select: { institutionId: true } } }
-      });
-      if (!paymentRecord || paymentRecord.student?.institutionId !== institutionId) {
-        return res.status(404).json({ message: 'Payment not found in your institution' });
+
+      const decision = String(req.body?.decision || 'APPROVE').trim().toUpperCase() as 'APPROVE' | 'REJECT';
+      if (decision !== 'APPROVE' && decision !== 'REJECT') {
+        return res.status(400).json({ message: 'decision must be APPROVE or REJECT' });
       }
 
-      // Dual-Control Enforcement (Phase 1.2 / B2):
-      // Unilateral Manager cancellation bypasses required Accountant approval.
-      // Because the legacy BRD SubscriptionPayment table lacks a dual-control pending-approval
-      // state, fail closed until Phase 2 consolidates BRD payments into Core reversals.
-      return res.status(409).json({
-        success: false,
-        error: 'DUAL_CONTROL_REQUIRED',
-        message: 'Unilateral BRD payment cancellation is disabled under dual-control policy. Reversals must follow Manager-request and Accountant-approval via the Institutional Accounting Core.'
+      // Phase 2.6.1 (POLICY 05 / C-4): Real auditable Primary Manager approval/rejection of
+      // an Accountant's BRD payment cancellation request (eliminating the 409 deadlock).
+      const result = await BrdSubscriptionService.reviewBrdPaymentCancellation(
+        paymentId,
+        {
+          id: req.user!.userId,
+          role: req.user!.role,
+          isPrimaryManager: req.user!.isPrimaryManager,
+          institutionId
+        },
+        decision,
+        cancellationReason
+      );
+
+      return res.json({
+        success: true,
+        message: decision === 'APPROVE'
+          ? 'BRD payment cancellation approved and student access recalculated'
+          : 'BRD payment cancellation request rejected',
+        ...result
       });
     } catch (err: any) {
-      return res.status(500).json({ message: 'Error cancelling payment', error: err.message });
+      return res.status(err.status || 500).json({
+        success: false,
+        error: err.code || 'BRD_CANCELLATION_ERROR',
+        message: err.message || 'Error processing BRD payment cancellation'
+      });
+    }
+  },
+
+  /**
+   * POST /api/manager/payments/:paymentId/approve
+   * Phase 2.6.1 (POLICY 03 / POLICY 06 / C-2): Primary Manager approves a pending BRD payment.
+   */
+  async approvePayment(req: AuthRequest, res: Response) {
+    try {
+      const { paymentId } = req.params;
+      const { notes } = req.body || {};
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId || !req.user?.userId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing tenant or user context' });
+      }
+      const result = await BrdSubscriptionService.approveSubscriptionPayment(
+        paymentId,
+        {
+          id: req.user.userId,
+          role: req.user.role,
+          isPrimaryManager: req.user.isPrimaryManager,
+          institutionId
+        },
+        notes
+      );
+      return res.json({
+        success: true,
+        message: 'Subscription payment approved by Primary Manager',
+        ...result
+      });
+    } catch (err: any) {
+      return res.status(err.status || 500).json({
+        success: false,
+        error: err.code || 'BRD_APPROVAL_ERROR',
+        message: err.message || 'Error approving subscription payment'
+      });
+    }
+  },
+
+  /**
+   * POST /api/accountant/payments/:paymentId/cancel-request
+   * Phase 2.6.1 (POLICY 05 / C-4): Accountant submits an auditable BRD payment cancellation request.
+   */
+  async requestCancelPayment(req: AuthRequest, res: Response) {
+    try {
+      const { paymentId } = req.params;
+      const reason = req.body?.reason || req.body?.cancellationReason || '';
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+      if (!institutionId || !req.user?.userId) {
+        return res.status(401).json({ message: 'Unauthorized: Missing tenant or user context' });
+      }
+      const adjustment = await BrdSubscriptionService.requestBrdPaymentCancellation(
+        paymentId,
+        {
+          id: req.user.userId,
+          role: req.user.role,
+          branchId: req.user.branchId,
+          institutionId
+        },
+        reason
+      );
+      return res.status(201).json({
+        success: true,
+        message: 'BRD payment cancellation request submitted for Primary Manager approval',
+        adjustment
+      });
+    } catch (err: any) {
+      return res.status(err.status || 500).json({
+        success: false,
+        error: err.code || 'BRD_CANCELLATION_REQUEST_ERROR',
+        message: err.message || 'Error requesting BRD payment cancellation'
+      });
     }
   },
 
@@ -2248,9 +2308,11 @@ export const BrdSubscriptionController = {
     if (process.env.AVATAR_STORAGE_DIR) {
       candidates.push(path.resolve(process.env.AVATAR_STORAGE_DIR));
     }
-    // Dedicated volume mount in docker containers
-    candidates.push('/app/storage/avatars');
-    // Pre-created and chowned writable directory for nodejs in container
+    // Dedicated volume mount in Linux/Docker containers only (avoid escaping workspace drive root on Windows)
+    if (process.platform !== 'win32') {
+      candidates.push('/app/storage/avatars');
+    }
+    // Standard local development / container-writable storage directories
     candidates.push(path.resolve(process.cwd(), 'uploads/avatars'));
     candidates.push(path.resolve(process.cwd(), 'uploads'));
     // Standard local development storage directories
@@ -2265,7 +2327,7 @@ export const BrdSubscriptionController = {
    * Resolves or creates an existing, writable directory for saving avatars.
    */
   resolveWritableAvatarDir(): string {
-    const candidates = this.getAvatarCandidateDirs();
+    const candidates = BrdSubscriptionController.getAvatarCandidateDirs();
     for (const dir of candidates) {
       try {
         if (!fs.existsSync(dir)) {
@@ -2288,7 +2350,7 @@ export const BrdSubscriptionController = {
    * Searches candidate directories to locate an existing avatar file safely.
    */
   findAvatarFile(filename: string): string | null {
-    const candidates = this.getAvatarCandidateDirs();
+    const candidates = BrdSubscriptionController.getAvatarCandidateDirs();
     for (const dir of candidates) {
       try {
         const candidatePath = path.resolve(dir, filename);
@@ -2407,11 +2469,16 @@ export const BrdSubscriptionController = {
 
       const ext = decodedImage.extension;
 
-      const uploadDir = this.resolveWritableAvatarDir();
+      const uploadDir = BrdSubscriptionController.resolveWritableAvatarDir();
 
       // Unpredictable UUID filename prevents file collisions and enumeration
-      const fileName = `avatar_${userId}_${crypto.randomUUID()}.${ext}`;
-      const filePath = path.join(uploadDir, fileName);
+      const safeUserId = String(userId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const fileName = `avatar_${safeUserId}_${crypto.randomUUID()}.${ext}`;
+      const canonicalUploadDir = path.resolve(uploadDir);
+      const filePath = path.resolve(canonicalUploadDir, fileName);
+      if (!filePath.startsWith(canonicalUploadDir + path.sep)) {
+        return res.status(400).json({ success: false, message: 'Invalid avatar file path' });
+      }
       fs.writeFileSync(filePath, buffer, { mode: 0o644 });
 
       const profilePictureUrl = `/api/users/avatars/${fileName}`;
@@ -2442,16 +2509,46 @@ export const BrdSubscriptionController = {
 
   /**
    * GET /api/users/avatars/:filename
-   * Stream avatar image safely with MIME and caching headers
+   * Stream avatar image safely with authentication, authorization, MIME, and private caching headers
    */
-  async getAvatar(req: Request, res: Response) {
+  async getAvatar(req: AuthRequest, res: Response) {
     try {
+      const callerId = req.user?.userId || (req.user as any)?.id;
+      const callerRole = String(req.user?.role || '').toUpperCase();
+      const callerInstitutionId = req.user?.institutionId || req.tenantContext?.institutionId || null;
+
+      if (!callerId) {
+        return res.status(401).json({ message: 'Authentication required' });
+      }
+
       const { filename } = req.params;
-      
-      // Strict filename pattern verification: avatar_[uuid/alphanumeric].[ext]
-      const AVATAR_FILENAME_REGEX = /^avatar_[a-zA-Z0-9_\-]+\.(jpg|png|webp)$/;
-      if (!filename || !AVATAR_FILENAME_REGEX.test(filename)) {
+
+      // Strict filename pattern verification: avatar_<ownerId>_<uuid>.(jpg|png|webp)
+      const AVATAR_FILENAME_REGEX = /^avatar_([a-zA-Z0-9_-]+)_[a-f0-9-]{8,}\.(jpg|png|webp)$/i;
+      const match = typeof filename === 'string' ? filename.match(AVATAR_FILENAME_REGEX) : null;
+      if (!match || filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
         return res.status(400).json({ message: 'Invalid avatar filename' });
+      }
+
+      const ownerIdFromName = match[1];
+
+      // Authorization check: verify owner relationship / same-institution staff policy
+      if (callerId !== ownerIdFromName) {
+        const ownerUser = await db.user.findUnique({
+          where: { id: ownerIdFromName },
+          select: { id: true, institutionId: true, parentId: true, deletedAt: true },
+        });
+        if (!ownerUser || ownerUser.deletedAt) {
+          return res.status(404).json({ message: 'Avatar image not found' });
+        }
+
+        const sameInstitution = Boolean(callerInstitutionId && ownerUser.institutionId === callerInstitutionId);
+        const isAuthorizedStaff = ['ADMIN', 'PRIMARY_MANAGER', 'TEACHER', 'ACCOUNTANT'].includes(callerRole);
+        const isLinkedParent = callerRole === 'PARENT' && ownerUser.parentId === callerId;
+
+        if (!sameInstitution || (!isAuthorizedStaff && !isLinkedParent)) {
+          return res.status(403).json({ message: 'Forbidden: Not authorized to access this avatar' });
+        }
       }
 
       const resolvedPath = BrdSubscriptionController.findAvatarFile(filename);
@@ -2464,7 +2561,7 @@ export const BrdSubscriptionController = {
 
       res.setHeader('Content-Type', contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
       fs.createReadStream(resolvedPath).pipe(res);
       return;
     } catch (err: any) {

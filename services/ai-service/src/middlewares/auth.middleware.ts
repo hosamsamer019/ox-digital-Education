@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { isSessionRevokedForUser, isTokenBlocklisted } from '@shared/utils';
+import { isSessionRevokedForUser, isTokenBlocklisted, resolveAuthoritativeFinancialAccess } from '@shared/utils';
 
 export interface AuthRequest extends Request {
   user?: {
@@ -23,13 +23,8 @@ export interface AiTeacherLinkState {
 }
 
 /**
- * Approved AI Financial Access Rule:
- * - Applies to BOTH CENTER_STUDENT and ONLINE_STUDENT.
- * - Evaluated against the student's eligible active teacher relationships.
- * - If at least one eligible assigned teacher relationship is ACTIVE/GRACE_PERIOD (or has an active exception),
- *   the student retains AI access.
- * - Block AI access ONLY when ALL eligible assigned teacher relationships are LOCKED/RESTRICTED
- *   (or when no assigned teacher relationships exist and account-level status is LOCKED/RESTRICTED).
+ * Phase 2.6.1 (POLICY 01 / C-1): Delegates strictly to the single authoritative
+ * financial access resolver (LOCKED > RESTRICTED > GRACE_PERIOD > ACTIVE).
  */
 export function evaluateAiFinancialAccess(
   role: string,
@@ -37,36 +32,8 @@ export function evaluateAiFinancialAccess(
   activeTeacherLinks: AiTeacherLinkState[],
   now: Date = new Date()
 ): { allowed: boolean; effectiveStatus: string } {
-  const normRole = (role || '').toUpperCase();
-  if (normRole !== 'CENTER_STUDENT' && normRole !== 'ONLINE_STUDENT' && normRole !== 'STUDENT') {
-    return { allowed: true, effectiveStatus: 'ACTIVE' };
-  }
-
-  const eligibleLinks = activeTeacherLinks.filter(l => (l.status || '').toUpperCase() === 'ACTIVE');
-  if (eligibleLinks.length > 0) {
-    const hasEligibleActiveTeacher = eligibleLinks.some((link) => {
-      const st = (link.accessStatus || '').toUpperCase();
-      if (st === 'ACTIVE' || st === 'GRACE_PERIOD') return true;
-      if (link.exceptionActiveUntil) {
-        const until = new Date(link.exceptionActiveUntil);
-        if (!Number.isNaN(until.getTime()) && until > now) return true;
-      }
-      return false;
-    });
-
-    if (hasEligibleActiveTeacher) {
-      return { allowed: true, effectiveStatus: 'ACTIVE' };
-    }
-
-    const hasLocked = eligibleLinks.some(l => (l.accessStatus || '').toUpperCase() === 'LOCKED');
-    return { allowed: false, effectiveStatus: hasLocked ? 'LOCKED' : 'RESTRICTED' };
-  }
-
-  const normFin = (userFinancialStatus || '').toUpperCase();
-  if (BLOCKED_AI_FINANCIAL_STATUSES.has(normFin)) {
-    return { allowed: false, effectiveStatus: normFin };
-  }
-  return { allowed: true, effectiveStatus: normFin || 'ACTIVE' };
+  const res = resolveAuthoritativeFinancialAccess(role, userFinancialStatus, activeTeacherLinks, now);
+  return { allowed: res.allowed, effectiveStatus: res.effectiveStatus };
 }
 
 export const verifyToken = async (req: AuthRequest, res: Response, next: NextFunction) => {

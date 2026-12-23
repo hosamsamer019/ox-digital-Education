@@ -71,6 +71,7 @@ router.post('/:id/enroll', verifyToken, enrollCourse);
 router.get('/lessons', verifyToken, getLessons);
 router.get('/lessons/:id', verifyToken, getLessonDetails);
 router.get('/lessons/:id/video-ticket', verifyToken, generateLessonVideoTicket);
+router.head('/lessons/:id/stream', verifyToken, streamLessonVideo);
 router.get('/lessons/:id/stream', verifyToken, streamLessonVideo);
 router.get('/lessons/:id/hls', verifyToken, streamLessonHls);
 router.get('/lessons/:id/hls/*', verifyToken, streamLessonHls);

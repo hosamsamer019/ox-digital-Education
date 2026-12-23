@@ -216,8 +216,31 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
 
     const receiptNumber = generateReceiptNumber();
 
-    // Execute atomic transaction for Collection, Tenders, Cashbox Inflow, Allocations & Student Financial Account
-    const result: any = await db.$transaction(async (tx) => {
+    // Phase 2.6.1 (H-2): Atomic transaction — idempotency check & record creation, Cashbox increment,
+    // Collection, Tenders, Allocations, StudentFinancialAccount, and FinancialAuditEvent execute together.
+    const txResult: any = await db.$transaction(async (tx) => {
+      if (idempotencyKey) {
+        if (typeof (tx as any).$executeRaw === 'function') {
+          const lockKey = `collection:idemp:${institutionId}:${idempotencyKey}`;
+          await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+        }
+        const existingIdempotency = await tx.financialIdempotencyRecord.findUnique({
+          where: {
+            institutionId_idempotencyKey: {
+              institutionId: institutionId as string,
+              idempotencyKey
+            }
+          }
+        });
+        if (existingIdempotency) {
+          return {
+            idempotentHit: true,
+            statusCode: existingIdempotency.statusCode,
+            responsePayload: existingIdempotency.responsePayload
+          };
+        }
+      }
+
       // 1. Process Cashbox increment if cash involved
       const totalCash = cashTenders.reduce((sum, t) => sum + t.amount, 0);
       if (totalCash > 0 && resolvedCashbox) {
@@ -370,8 +393,51 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
         });
       }
 
-      return updatedCollection;
+      // 6. Phase 2.6.1 (H-2): Atomic FinancialAuditEvent for collection recording
+      await tx.financialAuditEvent.create({
+        data: {
+          institutionId: institutionId as string,
+          branchId: targetBranchId,
+          actorUserId: cashierUserId,
+          actorRole: (userRole as any) || 'ACCOUNTANT',
+          entityType: 'COLLECTION',
+          entityId: updatedCollection.id,
+          action: userRole === 'ACCOUNTANT' ? 'COLLECTION_RECORDED_PENDING_APPROVAL' : 'COLLECTION_RECORDED',
+          afterState: {
+            receiptNumber,
+            studentId,
+            amountCollected: numAmount,
+            allocatedAmount: totalAllocated,
+            unallocatedAmount: numAmount - totalAllocated,
+            requiresManagerApproval: userRole === 'ACCOUNTANT'
+          },
+          reason: notes || `Collection #${receiptNumber} recorded`
+        }
+      });
+
+      // 7. Save Idempotency response atomically inside the same transaction
+      if (idempotencyKey) {
+        await tx.financialIdempotencyRecord.create({
+          data: {
+            institutionId: institutionId as string,
+            idempotencyKey,
+            requestHash: crypto.createHash('sha256').update(JSON.stringify(req.body)).digest('hex'),
+            operationType: 'COLLECTION_INTAKE',
+            responsePayload: updatedCollection as any,
+            statusCode: 201,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+          }
+        });
+      }
+
+      return { idempotentHit: false, collection: updatedCollection };
     });
+
+    if (txResult?.idempotentHit) {
+      return res.status(txResult.statusCode).json(txResult.responsePayload);
+    }
+
+    const result = txResult.collection;
 
     // Lookup any teachers assigned to this student for enrollment clearance notifications
     const enrollments = await db.courseEnrollment.findMany({
@@ -432,35 +498,28 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Save Idempotency response if key supplied
-    if (idempotencyKey) {
-      await db.financialIdempotencyRecord.create({
-        data: {
-          institutionId: institutionId as string,
-          idempotencyKey,
-          requestHash: crypto.createHash('sha256').update(JSON.stringify(req.body)).digest('hex'),
-          operationType: 'COLLECTION_INTAKE',
-          responsePayload: result as any,
-          statusCode: 201,
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
-        }
-      });
-    }
-
-    // Automatic Reactivation on confirmed collection (MANDATORY RULE 5.5)
-    try {
-      await MonthlyFeeAccessControlService.evaluateStudentFinancialAccess(
-        student.id,
-        new Date(),
-        'FULL_COLLECTION_REACTIVATION'
-      );
-    } catch (evalErr: any) {
-      logger.error(`[Accounting] Error evaluating student financial access after collection: ${evalErr.message}`);
+    // Phase 2.6.1 (POLICY 03 / C-2): Accountant payment entry MUST NEVER unilaterally activate a student.
+    // Activation eligibility is recalculated ONLY upon Primary Manager approval (POST /collections/:id/approve)
+    // or when recorded directly by the canonical Primary Manager.
+    const requiresManagerApproval = userRole === 'ACCOUNTANT';
+    if (!requiresManagerApproval && isAuthorizedPrimaryManager(req.user)) {
+      try {
+        await MonthlyFeeAccessControlService.evaluateStudentFinancialAccess(
+          student.id,
+          new Date(),
+          'FULL_COLLECTION_REACTIVATION'
+        );
+      } catch (evalErr: any) {
+        logger.error(`[Accounting] Error evaluating student financial access after collection: ${evalErr.message}`);
+      }
     }
 
     return res.status(201).json({
       success: true,
-      message: 'Collection recorded successfully',
+      message: requiresManagerApproval
+        ? 'Collection recorded and pending Primary Manager approval before student activation'
+        : 'Collection recorded successfully',
+      requiresManagerApproval,
       collection: result
     });
   } catch (error: any) {
@@ -663,11 +722,22 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
       return res.status(401).json({ message: 'Unauthorized: Missing tenant or user identity' });
     }
 
-    if (!isAuthorizedPrimaryManager(req.user)) {
+    // Phase 2.6.1 (POLICY 05 / H-1): Strict SoD direction: ACCOUNTANT requests reversal -> PRIMARY_MANAGER approves/rejects
+    const requesterRole = (req.user?.role || '').toUpperCase();
+    if (requesterRole !== 'ACCOUNTANT') {
       return res.status(403).json({
         success: false,
-        error: 'MANAGER_REVERSAL_REQUEST_ONLY',
-        message: 'Forbidden: Only the Primary Manager may submit collection reversal requests.'
+        error: 'ACCOUNTANT_REVERSAL_REQUEST_ONLY',
+        message: 'Forbidden: Only an assigned branch Accountant may submit collection reversal requests.'
+      });
+    }
+
+    const accountantBranchId = req.user?.branchId;
+    if (!accountantBranchId) {
+      return res.status(403).json({
+        success: false,
+        error: 'ACCOUNTANT_BRANCH_UNASSIGNED',
+        message: 'Forbidden: Accountant is not assigned to any branch.'
       });
     }
 
@@ -684,18 +754,15 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ message: 'Collection not found' });
     }
 
-    // Check for existing pending or approved reversals on this collection to prevent duplicate requests
-    const existingReversals = await db.financialAdjustment.findMany({
-      where: {
-        institutionId: institutionId as string,
-        status: { in: ['PENDING_APPROVAL', 'APPROVED'] },
-        reason: { contains: collection.id }
-      }
-    });
+    if (collection.branchId !== accountantBranchId) {
+      return res.status(403).json({
+        success: false,
+        error: 'CROSS_BRANCH_ACCESS_DENIED',
+        message: 'Forbidden: Accountants may only request reversals for collections in their assigned branch.'
+      });
+    }
 
-    const alreadyReversedOrPending = existingReversals.reduce((sum, r) => sum + Number(r.amount), 0);
     const refundAmount = amount !== undefined && amount !== null ? Number(amount) : Number(collection.amountCollected);
-
     if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
       return res.status(400).json({
         success: false,
@@ -704,45 +771,83 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    if (alreadyReversedOrPending + refundAmount > Number(collection.amountCollected)) {
-      return res.status(400).json({
-        message: `Requested reversal (${refundAmount} EGP) exceeds remaining eligible amount (${Number(collection.amountCollected) - alreadyReversedOrPending} EGP)`
-      });
-    }
+    // Phase 2.6.1 (H-2): Perform duplicate-reversal guard & adjustment creation atomically inside a transaction
+    const reversalTx: any = await db.$transaction(async (tx) => {
+      if (typeof (tx as any).$executeRaw === 'function') {
+        const lockKey = `reversal:req:${collection.id}`;
+        await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+      }
 
-    // Ensure financial account exists
-    let account = await db.studentFinancialAccount.findFirst({
-      where: { institutionId: institutionId as string, studentId: collection.studentId }
-    });
-    if (!account) {
-      account = await db.studentFinancialAccount.create({
-        data: {
+      const existingReversals = await tx.financialAdjustment.findMany({
+        where: {
           institutionId: institutionId as string,
-          studentId: collection.studentId,
-          accountNumber: `AR-${collection.studentId.slice(0, 8).toUpperCase()}`,
-          currency: 'EGP',
-          status: 'ACTIVE'
+          status: { in: ['PENDING_APPROVAL', 'APPROVED'] },
+          reason: { contains: collection.id }
         }
       });
-    }
 
-    const adjustmentNumber = `ADJ-REF-${Date.now().toString().slice(-6)}`;
-    const taggedReason = `[REVERSAL:COLLECTION:${collection.id}:${collection.receiptNumber}] ${reason.trim()}`;
-
-    const adjustment = await db.financialAdjustment.create({
-      data: {
-        institutionId: institutionId as string,
-        branchId: collection.branchId,
-        accountId: account.id,
-        studentId: collection.studentId,
-        adjustmentNumber,
-        type: 'REFUND_REQUEST',
-        amount: refundAmount,
-        reason: taggedReason,
-        status: 'PENDING_APPROVAL',
-        preparedById: requesterId
+      const alreadyReversedOrPending = existingReversals.reduce((sum, r) => sum + Number(r.amount), 0);
+      if (alreadyReversedOrPending + refundAmount > Number(collection.amountCollected)) {
+        return {
+          errorStatus: 400,
+          errorMessage: `Requested reversal (${refundAmount} EGP) exceeds remaining eligible amount (${Number(collection.amountCollected) - alreadyReversedOrPending} EGP)`
+        };
       }
+
+      let account = await tx.studentFinancialAccount.findFirst({
+        where: { institutionId: institutionId as string, studentId: collection.studentId }
+      });
+      if (!account) {
+        account = await tx.studentFinancialAccount.create({
+          data: {
+            institutionId: institutionId as string,
+            studentId: collection.studentId,
+            accountNumber: `AR-${collection.studentId.slice(0, 8).toUpperCase()}`,
+            currency: 'EGP',
+            status: 'ACTIVE'
+          }
+        });
+      }
+
+      const adjustmentNumber = `ADJ-REF-${Date.now().toString().slice(-6)}-${crypto.randomInt(100, 999)}`;
+      const taggedReason = `[REVERSAL:COLLECTION:${collection.id}:${collection.receiptNumber}] ${reason.trim()}`;
+
+      const adj = await tx.financialAdjustment.create({
+        data: {
+          institutionId: institutionId as string,
+          branchId: collection.branchId,
+          accountId: account.id,
+          studentId: collection.studentId,
+          adjustmentNumber,
+          type: 'REFUND_REQUEST',
+          amount: refundAmount,
+          reason: taggedReason,
+          status: 'PENDING_APPROVAL',
+          preparedById: requesterId
+        }
+      });
+
+      await tx.financialAuditEvent.create({
+        data: {
+          institutionId: institutionId as string,
+          branchId: collection.branchId,
+          actorUserId: requesterId,
+          actorRole: 'ACCOUNTANT',
+          entityType: 'FINANCIAL_ADJUSTMENT',
+          entityId: adj.id,
+          action: 'REVERSAL_REQUESTED',
+          afterState: { collectionId: collection.id, receiptNumber: collection.receiptNumber, amount: refundAmount },
+          reason: reason.trim()
+        }
+      });
+
+      return { adjustment: adj };
     });
+
+    if (reversalTx.errorStatus) {
+      return res.status(reversalTx.errorStatus).json({ message: reversalTx.errorMessage });
+    }
+    const adjustment = reversalTx.adjustment;
 
     // Dispatch Reversal Requested notification to Primary Managers
     await NotificationEventService.onReversalRequested({
@@ -755,11 +860,11 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
       currency: 'EGP',
       reason: reason.trim(),
       requestedById: requesterId,
-      requestedByName: req.user?.email || 'Primary Manager'
+      requestedByName: req.user?.email || 'Accountant'
     });
 
     return res.status(201).json({
-      message: 'Reversal request submitted for branch accountant approval',
+      message: 'Reversal request submitted for Primary Manager approval',
       adjustment
     });
   } catch (error: any) {
@@ -784,20 +889,13 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
       return res.status(401).json({ message: 'Unauthorized: Missing tenant or user identity' });
     }
 
-    if (reviewerRole !== 'ACCOUNTANT') {
+    // Phase 2.6.1 (POLICY 05 / H-1): Strictly canonical Primary Manager approves or rejects reversal requests.
+    // Accountants CANNOT approve or reject reversal requests.
+    if (!isAuthorizedPrimaryManager(req.user)) {
       return res.status(403).json({
         success: false,
-        error: 'ACCOUNTANT_REVERSAL_APPROVAL_ONLY',
-        message: 'Forbidden: Only an assigned branch Accountant can approve or reject Manager reversal requests.'
-      });
-    }
-
-    const accountantBranchId = req.user?.branchId;
-    if (!accountantBranchId) {
-      return res.status(403).json({
-        success: false,
-        error: 'ACCOUNTANT_BRANCH_UNASSIGNED',
-        message: 'Forbidden: Accountant is not assigned to any branch.'
+        error: 'PRIMARY_MANAGER_REVERSAL_APPROVAL_ONLY',
+        message: 'Forbidden: Only the canonical Primary Manager may approve or reject reversal requests.'
       });
     }
 
@@ -819,25 +917,11 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ message: 'Pending reversal adjustment not found' });
     }
 
-    if (!isAuthorizedPrimaryManager(adjustment.preparedBy as any)) {
-      return res.status(403).json({
-        success: false,
-        error: 'INVALID_REVERSAL_REQUESTER',
-        message: 'Forbidden: Only reversal requests submitted by an authorized Primary Manager can be approved.'
-      });
-    }
-
-    if (adjustment.branchId !== accountantBranchId) {
-      return res.status(403).json({
-        success: false,
-        error: 'CROSS_BRANCH_ACCESS_DENIED',
-        message: 'Forbidden: Accountants can only review reversal requests belonging to their assigned branch.'
-      });
-    }
-
     // MANDATORY AUDIT RULE: Enforce anti-self-approval
     if (adjustment.preparedById === reviewerId) {
       return res.status(403).json({
+        success: false,
+        error: 'SELF_APPROVAL_PROHIBITED',
         message: 'Forbidden: Self-approval of financial reversals is strictly prohibited by internal controls.'
       });
     }
@@ -1056,5 +1140,129 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
   } catch (error: any) {
     logger.error(`[Accounting] Error reviewing reversal: ${error.message}`);
     return res.status(500).json({ message: 'Error reviewing reversal', error: error.message });
+  }
+};
+
+/**
+ * POST /api/accounting/collections/:id/approve
+ * Phase 2.6.1 (POLICY 03 / POLICY 06 / C-2): Primary Manager reviews and approves a recorded collection,
+ * writes an atomic FinancialAuditEvent, and recalculates authoritative student access eligibility.
+ */
+export const approveCollection = async (req: AuthRequest, res: Response) => {
+  try {
+    const institutionId = req.user?.institutionId || req.tenantContext?.institutionId;
+    const approverId = req.user?.userId;
+    const { id } = req.params;
+    const { notes } = req.body || {};
+
+    if (!institutionId || !approverId) {
+      return res.status(401).json({ message: 'Unauthorized: Missing tenant or user identity' });
+    }
+
+    if (!isAuthorizedPrimaryManager(req.user)) {
+      return res.status(403).json({
+        success: false,
+        error: 'PRIMARY_MANAGER_APPROVAL_REQUIRED',
+        message: 'Forbidden: Only the canonical Primary Manager may approve collections and authorize student activation.'
+      });
+    }
+
+    const collection = await db.collection.findFirst({
+      where: { id, institutionId: institutionId as string },
+      include: { student: { select: { id: true, role: true, financialAccessStatus: true } } }
+    });
+
+    if (!collection) {
+      return res.status(404).json({ message: 'Collection not found' });
+    }
+
+    if (collection.status === 'REVERSED') {
+      return res.status(409).json({
+        success: false,
+        error: 'COLLECTION_REVERSED',
+        message: 'Cannot approve a reversed collection'
+      });
+    }
+
+    // Anti-self-approval
+    if (collection.cashierUserId === approverId) {
+      return res.status(403).json({
+        success: false,
+        error: 'SELF_APPROVAL_PROHIBITED',
+        message: 'Forbidden: Self-approval of collections is strictly prohibited.'
+      });
+    }
+
+    const approvalResult: any = await db.$transaction(async (tx) => {
+      if (typeof (tx as any).$executeRaw === 'function') {
+        const lockKey = `collection:approve:${collection.id}`;
+        await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+      }
+
+      const existingApproval = await tx.financialAuditEvent.findFirst({
+        where: {
+          institutionId: institutionId as string,
+          entityType: 'COLLECTION',
+          entityId: collection.id,
+          action: 'COLLECTION_APPROVED'
+        }
+      });
+
+      if (existingApproval) {
+        return { alreadyApproved: true };
+      }
+
+      const auditEvent = await tx.financialAuditEvent.create({
+        data: {
+          institutionId: institutionId as string,
+          branchId: collection.branchId,
+          actorUserId: approverId,
+          actorRole: 'PRIMARY_MANAGER',
+          entityType: 'COLLECTION',
+          entityId: collection.id,
+          action: 'COLLECTION_APPROVED',
+          afterState: {
+            receiptNumber: collection.receiptNumber,
+            studentId: collection.studentId,
+            amountCollected: Number(collection.amountCollected),
+            approvedById: approverId
+          },
+          reason: notes || `Collection #${collection.receiptNumber} approved by Primary Manager`
+        }
+      });
+
+      return { alreadyApproved: false, auditEvent };
+    });
+
+    if (approvalResult.alreadyApproved) {
+      return res.status(409).json({
+        success: false,
+        error: 'COLLECTION_ALREADY_APPROVED',
+        message: 'Collection has already been approved'
+      });
+    }
+
+    // POLICY 06: Recalculate access eligibility from authoritative overdue obligations
+    let accessEvaluation: any = null;
+    try {
+      accessEvaluation = await MonthlyFeeAccessControlService.evaluateStudentFinancialAccess(
+        collection.studentId,
+        new Date(),
+        'MANAGER_COLLECTION_APPROVAL'
+      );
+    } catch (evalErr: any) {
+      logger.error(`[Accounting] Error recalculating access after collection approval: ${evalErr.message}`);
+    }
+
+    return res.json({
+      success: true,
+      message: 'Collection approved by Primary Manager and access eligibility recalculated',
+      collectionId: collection.id,
+      auditEventId: approvalResult.auditEvent?.id,
+      accessEvaluation
+    });
+  } catch (error: any) {
+    logger.error(`[Accounting] Error approving collection: ${error.message}`);
+    return res.status(500).json({ message: 'Error approving collection', error: error.message });
   }
 };

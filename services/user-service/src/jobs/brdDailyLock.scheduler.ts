@@ -55,6 +55,21 @@ export async function runBrdDailyLockEvaluation(referenceDate = new Date(), inst
     return { skipped: true };
   }
 
+  // Phase 2.6.1 (H-2): PostgreSQL advisory lock prevents concurrent multi-replica scheduler runs
+  let advisoryLockAcquired = false;
+  if (typeof (db as any).$queryRaw === 'function') {
+    try {
+      const lockRows: any[] = await (db as any).$queryRaw`SELECT pg_try_advisory_lock(hashtext('ox_digital:brd_daily_lock_eval')) AS locked`;
+      advisoryLockAcquired = Boolean(lockRows?.[0]?.locked);
+      if (!advisoryLockAcquired) {
+        logger.warn('[BrdDailyLock] Another replica holds the advisory lock; skipping concurrent run.');
+        return { skipped: true };
+      }
+    } catch {
+      // Fall back to in-process lock in mocked test environments
+    }
+  }
+
   isJobRunning = true;
   const cairo = getCairoDateInfo(referenceDate);
   logger.info(`[BrdDailyLock] Executing evaluation for Cairo date: ${cairo.isoDateStr} (Year: ${cairo.year}, Month: ${cairo.month}, Day: ${cairo.day}, Scope: ${institutionId || 'SYSTEM_GLOBAL'})`);
@@ -65,11 +80,14 @@ export async function runBrdDailyLockEvaluation(referenceDate = new Date(), inst
   let reminderCount = 0;
 
   try {
-    // 1. Fetch active student-teacher relationships (scoped to institutionId when triggered by tenant Manager)
+    // 1. Fetch active institutional (CENTER_STUDENT) relationships only (POLICY 07: never auto-restrict ONLINE_STUDENT)
     const enrollments = await db.studentTeacher.findMany({
       where: {
         status: 'ACTIVE',
-        ...(institutionId ? { student: { institutionId } } : {})
+        student: {
+          role: 'CENTER_STUDENT',
+          ...(institutionId ? { institutionId } : {})
+        }
       },
       include: {
         student: {
@@ -276,6 +294,13 @@ export async function runBrdDailyLockEvaluation(referenceDate = new Date(), inst
     }
     throw err;
   } finally {
+    if (advisoryLockAcquired && typeof (db as any).$queryRaw === 'function') {
+      try {
+        await (db as any).$queryRaw`SELECT pg_advisory_unlock(hashtext('ox_digital:brd_daily_lock_eval'))`;
+      } catch {
+        // Ignore unlock errors on shutdown/mock
+      }
+    }
     isJobRunning = false;
   }
 }

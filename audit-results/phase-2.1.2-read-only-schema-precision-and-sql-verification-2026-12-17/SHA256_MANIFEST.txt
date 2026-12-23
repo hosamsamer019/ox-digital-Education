@@ -1,0 +1,8 @@
+﻿# Phase 2.1.2 Read-Only SHA-256 Manifest (2026-12-17)
+# Workspace: D:\OX-DIGITAL\Mathe\OX-DIGITAL-GITHUB
+
+2F1606704AB09E2DB0E72F1833DCF05E875E39454BE941C7771A8F3972A0DAFA  packages/database/prisma/schema.prisma
+F5D74D85A1D34290D42BC5C4807E630DD911617920C6E6E442CAD7F797654664  audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/logs/prisma_migrate_diff_preview.sql
+BC22CFE83688CADE32167BC9E543E573B00425FBE925F4D529B66AA4A0516E71  services/course-service/src/controllers/brdEducation.controller.ts
+7F6DD5BEFA891E3FB3BB185078D0F6DCC3550B6C61C84D73AF5C381B478CCCAA  apps/frontend/src/app/components/teacher/TeacherCenterTrackingPage.tsx
+6C6D4D0BEDEA394DC753CBC0F41608AF6BBE45F7553B9192E7C8F1B37AABA00F  docker-compose.production.yml

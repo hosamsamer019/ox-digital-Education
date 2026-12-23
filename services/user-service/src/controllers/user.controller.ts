@@ -27,16 +27,39 @@ export const getRisks = async (req: AuthRequest, res: Response) => {
       where: {
         course: courseWhere
       },
-      include: {
+      select: {
         student: {
-          include: {
-            attendances: true
+          select: {
+            id: true,
+            name: true,
+            attendances: {
+              select: { id: true, status: true, date: true }
+            }
           }
         },
         course: {
-          include: {
-            lessons: { include: { progress: true } },
-            exams: { include: { attempts: true } }
+          select: {
+            id: true,
+            title: true,
+            lessons: {
+              where: { deletedAt: null },
+              select: {
+                id: true,
+                title: true,
+                progress: {
+                  select: { studentId: true, watched: true }
+                }
+              }
+            },
+            exams: {
+              select: {
+                id: true,
+                title: true,
+                attempts: {
+                  select: { studentId: true, score: true }
+                }
+              }
+            }
           }
         }
       }

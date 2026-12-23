@@ -1,6 +1,6 @@
 import { db } from '../../../../packages/database/src/index.js';
+import { resolveAuthoritativeFinancialAccess } from '@shared/utils';
 
-const BLOCKED_FINANCIAL_STATUSES = new Set(['LOCKED', 'RESTRICTED']);
 const STUDENT_ROLES = new Set(['CENTER_STUDENT', 'ONLINE_STUDENT', 'STUDENT']);
 
 export interface StudentTeacherLinkState {
@@ -10,11 +10,9 @@ export interface StudentTeacherLinkState {
 }
 
 /**
- * Evaluates whether a student is financially permitted to access a specific teacher's course/content.
- * - Applies to BOTH CENTER_STUDENT and ONLINE_STUDENT.
- * - Enforces BOTH LOCKED and RESTRICTED states.
- * - Evaluates strictly within the (student, teacher) relationship when a link exists so a
- *   restriction under Teacher A does not automatically block Teacher B's courses.
+ * Phase 2.6.1 (POLICY 01 / C-1): Delegates strictly to the single authoritative
+ * financial access resolver (LOCKED > RESTRICTED > GRACE_PERIOD > ACTIVE).
+ * User.financialAccessStatus (LOCKED / RESTRICTED) can NEVER be overridden by StudentTeacher.accessStatus = ACTIVE.
  */
 export function isTeacherScopedStudentAccessAllowed(
   role: string,
@@ -22,31 +20,7 @@ export function isTeacherScopedStudentAccessAllowed(
   teacherLink: StudentTeacherLinkState | null | undefined,
   now: Date = new Date()
 ): boolean {
-  const normRole = (role || '').toUpperCase();
-  if (!STUDENT_ROLES.has(normRole)) {
-    return true;
-  }
-
-  if (teacherLink) {
-    if (teacherLink.status !== 'ACTIVE') {
-      return false;
-    }
-    const linkStatus = (teacherLink.accessStatus || '').toUpperCase();
-    if (!BLOCKED_FINANCIAL_STATUSES.has(linkStatus)) {
-      return linkStatus === 'ACTIVE' || linkStatus === 'GRACE_PERIOD';
-    }
-    if (teacherLink.exceptionActiveUntil) {
-      const until = new Date(teacherLink.exceptionActiveUntil);
-      if (!Number.isNaN(until.getTime()) && until > now) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Fallback when no StudentTeacher link exists: fail closed on LOCKED/RESTRICTED user state
-  const normUserStatus = (userFinancialStatus || '').toUpperCase();
-  return !BLOCKED_FINANCIAL_STATUSES.has(normUserStatus);
+  return resolveAuthoritativeFinancialAccess(role, userFinancialStatus, teacherLink, now).allowed;
 }
 
 export const checkUserEnrollment = async (user: any, courseId: string): Promise<boolean> => {

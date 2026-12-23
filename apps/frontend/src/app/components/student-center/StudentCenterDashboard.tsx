@@ -70,7 +70,7 @@ export default function StudentCenterDashboard() {
         <Route path="/courses/:courseId" element={<CourseDetailsPage />} />
         <Route path="/lecture/:lessonId" element={<BrdUnifiedLecturePage />} />
         <Route path="/offline-records" element={<StudentOfflineRecordsPage />} />
-        <Route path="/videos/:videoId" element={<VideoPlayerPage />} />
+        <Route path="/videos/:videoId" element={<BrdUnifiedLecturePage />} />
         <Route path="/subscriptions" element={<StudentSubscriptionsPage />} />
         <Route path="/homework" element={<HomeworkPage />} />
         <Route path="/exams" element={<ExamsPage />} />

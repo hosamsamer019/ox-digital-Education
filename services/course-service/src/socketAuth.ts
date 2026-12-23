@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import type { Socket } from 'socket.io';
-import { logger, isSessionRevokedForUser, isTokenBlocklisted } from '@shared/utils';
+import { logger, isSessionRevokedForUser, isTokenBlocklisted, resolveAuthoritativeFinancialAccess } from '@shared/utils';
 import { db } from '../../../packages/database/src/index.js';
 
 /**
@@ -97,7 +97,44 @@ export const socketAuthMiddleware = async (socket: Socket, next: (err?: Error) =
     }
 
     // Student & Parent namespace
-    if (userRole.includes('STUDENT') || userRole === 'PARENT') {
+    // Phase 2.6.1 (C-3 / POLICY 01): Enforce authoritative financial access BEFORE joining protected course rooms
+    if (userRole === 'CENTER_STUDENT' || userRole === 'ONLINE_STUDENT' || userRole === 'STUDENT') {
+      const teacherLinks = await db.studentTeacher.findMany({
+        where: { studentId: dbUser.id },
+        select: { teacherId: true, status: true, accessStatus: true, exceptionActiveUntil: true }
+      });
+
+      const globalAccess = resolveAuthoritativeFinancialAccess(
+        dbUser.role,
+        dbUser.financialAccessStatus,
+        teacherLinks
+      );
+
+      if (!globalAccess.allowed) {
+        return next(new Error(`Authentication error: FINANCIAL_RESTRICTED (${globalAccess.effectiveStatus})`));
+      }
+
+      if (dbUser.institutionId) {
+        const enrollments = await db.courseEnrollment.findMany({
+          where: { studentId: dbUser.id, course: { institutionId: dbUser.institutionId } },
+          select: { courseId: true, course: { select: { teacherId: true } } }
+        });
+        for (const e of enrollments as any[]) {
+          const courseTeacherId = e.course?.teacherId;
+          const matchingLink = courseTeacherId
+            ? teacherLinks.find((l: any) => l.teacherId === courseTeacherId)
+            : null;
+          const courseAccess = resolveAuthoritativeFinancialAccess(
+            dbUser.role,
+            dbUser.financialAccessStatus,
+            matchingLink ? [matchingLink] : null
+          );
+          if (courseAccess.allowed) {
+            socket.join(`course:${e.courseId}`);
+          }
+        }
+      }
+    } else if (userRole === 'PARENT') {
       if (dbUser.institutionId) {
         const enrollments = await db.courseEnrollment.findMany({
           where: { studentId: dbUser.id, course: { institutionId: dbUser.institutionId } },
@@ -115,3 +152,41 @@ export const socketAuthMiddleware = async (socket: Socket, next: (err?: Error) =
     return next(new Error('Authentication error'));
   }
 };
+
+/**
+ * Phase 2.6.1 (C-3): Recheck authoritative financial & account state for long-lived sockets.
+ * Disconnects or evicts stale sockets if a student becomes LOCKED/RESTRICTED/deleted after connecting.
+ */
+export async function recheckSocketFinancialAccess(socket: Socket): Promise<boolean> {
+  const user = socket.data?.user;
+  if (!user?.userId) return false;
+  const role = String(user.role || '').toUpperCase();
+  if (role !== 'CENTER_STUDENT' && role !== 'ONLINE_STUDENT' && role !== 'STUDENT') {
+    return true;
+  }
+  try {
+    const { verifyAuthoritativeAccountState } = await import('@smartmath/database');
+    const authResult = await verifyAuthoritativeAccountState(user.userId);
+    if (!authResult.success || !authResult.user) {
+      socket.disconnect(true);
+      return false;
+    }
+    const teacherLinks = await db.studentTeacher.findMany({
+      where: { studentId: user.userId },
+      select: { status: true, accessStatus: true, exceptionActiveUntil: true }
+    });
+    const resolution = resolveAuthoritativeFinancialAccess(
+      authResult.user.role,
+      authResult.user.financialAccessStatus,
+      teacherLinks
+    );
+    if (!resolution.allowed) {
+      socket.disconnect(true);
+      return false;
+    }
+    return true;
+  } catch {
+    socket.disconnect(true);
+    return false;
+  }
+}

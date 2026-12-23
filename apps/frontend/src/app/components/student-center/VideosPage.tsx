@@ -48,7 +48,9 @@ export default function VideosPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
           {videos.map((video) => {
-            const thumbnail = getVideoThumbnailUrl(video.videoUrl);
+            const thumbnail = video.youtubeVideoId
+              ? `https://img.youtube.com/vi/${video.youtubeVideoId}/mqdefault.jpg`
+              : getVideoThumbnailUrl(video.videoUrl);
             const isWatched = video.progress?.some((p: any) => p.watched || p.status === 'COMPLETED');
             const progressRecord = video.progress?.[0];
             const progressPct = progressRecord?.progress ? Math.round(Number(progressRecord.progress)) : 0;

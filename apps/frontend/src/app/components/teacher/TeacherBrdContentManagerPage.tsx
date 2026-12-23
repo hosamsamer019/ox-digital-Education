@@ -11,15 +11,7 @@ import {
   utcIsoToCairoDatetimeLocal,
   cairoDatetimeLocalToUtcIso,
 } from '../../services/brdEducation.service';
-
-function toEmbedUrl(url?: string | null): string | null {
-  if (!url) return null;
-  const ytMatch = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/))([A-Za-z0-9_-]{6,})/);
-  if (ytMatch) return `https://www.youtube.com/embed/${ytMatch[1]}`;
-  const gdMatch = url.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/);
-  if (gdMatch) return `https://drive.google.com/file/d/${gdMatch[1]}/preview`;
-  return null;
-}
+import { InPlatformVideoPlayer } from '../video/InPlatformVideoPlayer';
 
 export default function TeacherBrdContentManagerPage() {
   const [courses, setCourses] = useState<BrdVideoLibraryCourse[]>([]);
@@ -591,23 +583,14 @@ export default function TeacherBrdContentManagerPage() {
                   الحالة: {previewData.isPublished ? 'منشور' : 'مخفي / قبل النشر'}
                   {previewData.cairoScheduledTime ? ` • مجدول: ${previewData.cairoScheduledTime} (القاهرة)` : ''}
                 </div>
-                {toEmbedUrl(previewData.videoUrl) ? (
-                  <iframe
+                {previewData.videoUrl ? (
+                  <InPlatformVideoPlayer
+                    key={`preview-exp-${previewData.id}`}
+                    lessonId={previewData.id}
+                    sourceUrl={previewData.videoUrl}
+                    variant="explanation"
                     title="معاينة فيديو الشرح"
-                    src={toEmbedUrl(previewData.videoUrl)!}
-                    className="w-full h-64 rounded-lg border"
-                    allowFullScreen
                   />
-                ) : sanitizeSafeUrl(previewData.videoUrl) ? (
-                  <a
-                    href={sanitizeSafeUrl(previewData.videoUrl)!}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-sm text-[#9e1b1b] underline break-all"
-                  >
-                    <Video className="w-4 h-4" />
-                    فتح فيديو الشرح
-                  </a>
                 ) : (
                   <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
                     فيديو الشرح غير متوفر أو محجوب لعدم أمان الرابط.
@@ -616,28 +599,13 @@ export default function TeacherBrdContentManagerPage() {
                 {previewData.homeworkVideoUrl && (
                   <div className="space-y-2">
                     <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">فيديو حل الواجب:</div>
-                    {toEmbedUrl(previewData.homeworkVideoUrl) ? (
-                      <iframe
-                        title="معاينة فيديو حل الواجب"
-                        src={toEmbedUrl(previewData.homeworkVideoUrl)!}
-                        className="w-full h-56 rounded-lg border"
-                        allowFullScreen
-                      />
-                    ) : sanitizeSafeUrl(previewData.homeworkVideoUrl) ? (
-                      <a
-                        href={sanitizeSafeUrl(previewData.homeworkVideoUrl)!}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-sm text-indigo-600 underline break-all"
-                      >
-                        <Video className="w-4 h-4" />
-                        فتح فيديو حل الواجب
-                      </a>
-                    ) : (
-                      <div className="p-2 rounded bg-amber-50 text-amber-800 text-xs">
-                        تم حجب رابط فيديو حل الواجب لعدم مطابقته لمعايير الأمان.
-                      </div>
-                    )}
+                    <InPlatformVideoPlayer
+                      key={`preview-hw-${previewData.id}`}
+                      lessonId={previewData.id}
+                      sourceUrl={previewData.homeworkVideoUrl}
+                      variant="homework"
+                      title="معاينة فيديو حل الواجب"
+                    />
                   </div>
                 )}
                 {previewData.pdfUrl && (

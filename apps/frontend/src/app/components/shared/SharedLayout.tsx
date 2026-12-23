@@ -11,6 +11,7 @@ import { notificationService } from '../../services/notification.service';
 import NotificationsPanel from './NotificationsPanel';
 import ScrollToTopButton from '../ui/ScrollToTopButton';
 import ContextualGuidanceBanner from './ContextualGuidanceBanner';
+import { AuthenticatedAvatar } from './AuthenticatedAvatar';
 
 export interface MenuItem {
   path: string;
@@ -114,27 +115,16 @@ export default function SharedLayout({
         <div className="mx-3 mt-4 p-3 rounded-xl bg-sidebar-accent/50 border border-sidebar-border text-sidebar-foreground transition-colors">
           <div className="flex items-center gap-3">
             <div className="relative flex-shrink-0">
-              {user?.profilePictureUrl ? (
-                <>
-                  <img
-                    src={user.profilePictureUrl}
-                    alt={user?.name || 'User Avatar'}
-                    className="w-9 h-9 rounded-full object-cover shadow-xs ring-1 ring-border/50"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                      const fallback = e.currentTarget.nextElementSibling;
-                      if (fallback) (fallback as HTMLElement).style.display = 'flex';
-                    }}
-                  />
-                  <div className="w-9 h-9 rounded-full bg-sidebar-primary text-sidebar-primary-foreground hidden items-center justify-center font-bold text-sm shadow-xs">
+              <AuthenticatedAvatar
+                src={user?.profilePictureUrl}
+                alt={user?.name || 'User Avatar'}
+                className="w-9 h-9 rounded-full object-cover shadow-xs ring-1 ring-border/50"
+                fallback={
+                  <div className="w-9 h-9 rounded-full bg-sidebar-primary text-sidebar-primary-foreground flex items-center justify-center font-bold text-sm shadow-xs">
                     {userInitial}
                   </div>
-                </>
-              ) : (
-                <div className="w-9 h-9 rounded-full bg-sidebar-primary text-sidebar-primary-foreground flex items-center justify-center font-bold text-sm shadow-xs">
-                  {userInitial}
-                </div>
-              )}
+                }
+              />
             </div>
             <div className="overflow-hidden">
               <p className="text-sm font-semibold truncate text-sidebar-foreground">
@@ -383,27 +373,16 @@ export default function SharedLayout({
               className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl hover:bg-muted transition-colors cursor-pointer"
             >
               <div className="relative flex-shrink-0">
-                {user?.profilePictureUrl ? (
-                  <>
-                    <img
-                      src={user.profilePictureUrl}
-                      alt={user?.name || 'User Avatar'}
-                      className="w-8 h-8 rounded-full object-cover shadow-xs ring-1 ring-border/50"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                        const fallback = e.currentTarget.nextElementSibling;
-                        if (fallback) (fallback as HTMLElement).style.display = 'flex';
-                      }}
-                    />
-                    <div className="w-8 h-8 rounded-full bg-primary text-primary-foreground hidden items-center justify-center font-bold text-sm shadow-xs">
+                <AuthenticatedAvatar
+                  src={user?.profilePictureUrl}
+                  alt={user?.name || 'User Avatar'}
+                  className="w-8 h-8 rounded-full object-cover shadow-xs ring-1 ring-border/50"
+                  fallback={
+                    <div className="w-8 h-8 rounded-full bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-xs">
                       {userInitial}
                     </div>
-                  </>
-                ) : (
-                  <div className="w-8 h-8 rounded-full bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-xs">
-                    {userInitial}
-                  </div>
-                )}
+                  }
+                />
               </div>
               <span className="text-sm font-medium hidden md:block text-foreground">
                 {user?.name?.split(' ')[0] || (language === 'ar' ? 'المستخدم' : 'User')}

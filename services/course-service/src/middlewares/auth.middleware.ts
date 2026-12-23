@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { isSessionRevokedForUser, isTokenBlocklisted } from '@shared/utils';
+import { isSessionRevokedForUser, isTokenBlocklisted, resolveAuthoritativeFinancialAccess } from '@shared/utils';
 import { verifyVideoTicket } from '../services/videoToken.service.js';
 
 export interface AuthRequest extends Request {
@@ -212,38 +212,28 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
         });
       }
 
-      // Teacher-scoped financial access: do NOT globally block a student who still has
-      // at least one eligible active teacher relationship. Course/lesson/video routes enforce
-      // exact per-teacher access via checkUserEnrollment(). Block here only when the student
-      // has NO eligible active teacher links and is restricted/locked across all links or account-level.
-      if (dbUser.role === 'CENTER_STUDENT' || dbUser.role === 'ONLINE_STUDENT') {
+      // Phase 2.6.1 (POLICY 01 / C-1): Authoritative financial access precedence
+      // LOCKED > RESTRICTED > GRACE_PERIOD > ACTIVE. User.financialAccessStatus can NEVER
+      // be overridden by StudentTeacher.accessStatus = ACTIVE.
+      const upperRole = (dbUser.role || '').toUpperCase();
+      if (upperRole === 'CENTER_STUDENT' || upperRole === 'ONLINE_STUDENT' || upperRole === 'STUDENT') {
         const { db } = await import('@smartmath/database');
         const teacherLinks = await db.studentTeacher.findMany({
-          where: { studentId: dbUser.id, status: 'ACTIVE' },
-          select: { accessStatus: true, exceptionActiveUntil: true }
+          where: { studentId: dbUser.id },
+          select: { status: true, accessStatus: true, exceptionActiveUntil: true }
         });
 
-        const now = new Date();
-        const hasAnyEligibleTeacher = teacherLinks.some((link) => {
-          const st = (link.accessStatus || '').toUpperCase();
-          if (st === 'ACTIVE' || st === 'GRACE_PERIOD') return true;
-          if (link.exceptionActiveUntil && new Date(link.exceptionActiveUntil) > now) return true;
-          return false;
-        });
+        const resolution = resolveAuthoritativeFinancialAccess(
+          dbUser.role,
+          dbUser.financialAccessStatus,
+          teacherLinks
+        );
 
-        const normFin = (dbUser.financialAccessStatus || '').toUpperCase();
-        const isGloballyBlocked =
-          (teacherLinks.length > 0 && !hasAnyEligibleTeacher) ||
-          (teacherLinks.length === 0 && (normFin === 'RESTRICTED' || normFin === 'LOCKED'));
-
-        if (isGloballyBlocked) {
-          const effectiveStatus = normFin === 'LOCKED' || teacherLinks.some(l => (l.accessStatus || '').toUpperCase() === 'LOCKED')
-            ? 'LOCKED'
-            : 'RESTRICTED';
+        if (!resolution.allowed) {
           return res.status(403).json({
             message: 'تم تعليق الوصول التعليمي بسبب تأخر الرسوم الشهرية. يرجى مراجعة الخزينة لسداد الرسوم المستحقة واستعادة الخدمة فوراً.',
             code: 'FINANCIAL_RESTRICTED',
-            financialAccessStatus: effectiveStatus,
+            financialAccessStatus: resolution.effectiveStatus,
             requiresPayment: true
           });
         }

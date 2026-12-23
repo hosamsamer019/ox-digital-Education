@@ -5,12 +5,12 @@ import { BrdSubscriptionController } from '../controllers/brdSubscription.contro
 
 const router = Router();
 
-// Public media/avatar route (allows standard browser <img> tags to load user avatars)
+// Enforce authentication & tenant context across all subscription, branch, and avatar endpoints
+router.use(verifyToken, tenantContextMiddleware());
+
+// Authenticated avatar streaming routes (owner / same-institution staff / linked parent only)
 router.get('/avatars/:filename', BrdSubscriptionController.getAvatar);
 router.get('/storage/avatars/:filename', BrdSubscriptionController.getAvatar);
-
-// Enforce authentication & tenant context across all subscription & branch endpoints
-router.use(verifyToken, tenantContextMiddleware());
 
 // ============================================================================
 // TEACHER ENDPOINTS
@@ -141,6 +141,12 @@ router.post(
 );
 
 router.post(
+  '/manager/payments/:paymentId/approve',
+  requirePrimaryManager,
+  BrdSubscriptionController.approvePayment
+);
+
+router.post(
   '/manager/payments/:paymentId/cancel',
   requirePrimaryManager,
   BrdSubscriptionController.cancelPayment
@@ -171,6 +177,12 @@ router.post(
   '/accountant/payments',
   checkRole(['ACCOUNTANT']),
   BrdSubscriptionController.recordPayment
+);
+
+router.post(
+  '/accountant/payments/:paymentId/cancel-request',
+  checkRole(['ACCOUNTANT']),
+  BrdSubscriptionController.requestCancelPayment
 );
 
 router.get(

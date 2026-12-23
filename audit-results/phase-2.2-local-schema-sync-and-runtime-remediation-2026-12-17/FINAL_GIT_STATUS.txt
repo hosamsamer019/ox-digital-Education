@@ -1,0 +1,20 @@
+﻿## main...origin/main
+ M apps/frontend/src/app/components/shared/AccountSettingsPage.tsx
+ M apps/frontend/src/app/components/shared/SharedLayout.tsx
+ M apps/frontend/src/app/components/teacher/TeacherStudentsPage.tsx
+ M apps/frontend/src/app/contexts/AuthContext.tsx
+ M apps/frontend/src/app/services/api.ts
+ M apps/frontend/src/app/services/course.service.ts
+ M services/analytics-service/src/controllers/analytics.controller.ts
+ M services/user-service/src/controllers/brdSubscription.controller.ts
+ M services/user-service/src/controllers/user.controller.ts
+ M services/user-service/src/routes/brdSubscription.routes.ts
+?? apps/frontend/src/app/components/shared/AuthenticatedAvatar.tsx
+?? apps/frontend/src/app/test/Phase22AvatarAuth.test.tsx
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/
+?? services/analytics-service/test/phase2_1_runtime_stabilization.test.ts
+?? services/user-service/test/phase2_1_runtime_stabilization.test.ts
+?? services/user-service/test/phase2_2_avatar_security.test.ts

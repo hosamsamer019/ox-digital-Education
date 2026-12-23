@@ -43,7 +43,7 @@ export default function LessonsPage() {
       {!loading && lessons.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {lessons.map((lesson) => {
-            const ytId = extractYouTubeVideoId(lesson.videoUrl);
+            const ytId = lesson.youtubeVideoId || extractYouTubeVideoId(lesson.videoUrl);
             let thumbnail = 'https://images.unsplash.com/photo-1509228627152-72ae9ae6848d?w=600&h=350&fit=crop';
             if (ytId) {
               thumbnail = `https://img.youtube.com/vi/${ytId}/mqdefault.jpg`;

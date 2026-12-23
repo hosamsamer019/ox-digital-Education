@@ -1,4 +1,4 @@
-import { courseApi } from './api';
+import { courseApi, uploadApi } from './api';
 
 // ─── Types ───────────────────────────────────────────────────────────
 export interface CreateCourseData {
@@ -118,13 +118,13 @@ export const courseService = {
 
   // ── Video Uploads (Phase 10 - Cloudflare R2) ──────────────────
   requestUploadUrl: (data: { filename: string; mimetype: string; fileSize: number }) =>
-    courseApi.post('/upload/request-url', data),
+    uploadApi.post('/request-url', data),
 
   completeUpload: (uploadId: string) =>
-    courseApi.post(`/upload/${uploadId}/complete`),
+    uploadApi.post(`/${uploadId}/complete`),
 
   getUploadStatus: (uploadId: string) =>
-    courseApi.get(`/upload/${uploadId}/status`),
+    uploadApi.get(`/${uploadId}/status`),
 
   getUploads: () =>
     courseApi.get('/uploads'),
