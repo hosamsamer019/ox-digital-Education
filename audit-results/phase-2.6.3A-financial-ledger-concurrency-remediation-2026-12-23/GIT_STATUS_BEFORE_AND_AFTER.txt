@@ -1,0 +1,36 @@
+=== PHASE 2.6.3A GIT BASELINE & FINAL STATUS (ZERO GIT MUTATIONS) ===
+Workspace: D:\OX-DIGITAL\Mathe\OX-DIGITAL-GITHUB
+Branch:    main
+HEAD Before: 1a0f96525a066ecf8e5cc7e9f801b07c225574e7 (commit: "23-12", parent: 2d4fdb38996976ef2b6fba963a10665d5320c246)
+HEAD After:  1a0f96525a066ecf8e5cc7e9f801b07c225574e7 (UNCHANGED)
+
+Baseline Discrepancy Note (Section 1.3):
+- Phase 2.6.1 originally ran on parent commit 2d4fdb38996976ef2b6fba963a10665d5320c246.
+- Prior to Phase 2.6.2, the repository owner committed earlier Phase 2.1-2.4.3 changes as commit 1a0f96525a066ecf8e5cc7e9f801b07c225574e7 ("23-12").
+- All existing uncommitted Phase 2.6.1 working-tree changes were preserved intact.
+
+=== GIT STATUS AFTER PHASE 2.6.3A ===
+ M audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/logs/baseline_hashes.txt
+ M services/ai-service/src/middlewares/auth.middleware.ts
+ M services/analytics-service/src/controllers/stripe.webhook.ts
+ M services/course-service/phase2_6_1_financial_security.test.ts
+ M services/course-service/src/controllers/payment.controller.ts
+ M services/course-service/src/index.ts
+ M services/user-service/src/controllers/accounting/cashbox.controller.ts
+ M services/user-service/src/controllers/accounting/collections.controller.ts
+ M services/user-service/src/controllers/accounting/receipts.controller.ts
+ M services/user-service/src/controllers/accounting/reports.controller.ts
+ M services/user-service/src/controllers/brdSubscription.controller.ts
+ M services/user-service/src/controllers/user.controller.ts
+ M services/user-service/src/jobs/brdDailyLock.scheduler.ts
+ M services/user-service/src/jobs/monthlyFeeRestriction.scheduler.ts
+ M services/user-service/src/services/brdSubscription.service.ts
+ M services/user-service/src/services/monthlyFeeAccessControl.service.ts
+ M services/user-service/src/services/receiptPdf.service.ts
+ M services/user-service/test/phase2_6_1_financial_governance.test.ts
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/ (reports)
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/
+?? audit-results/phase-2.6.3A-financial-ledger-concurrency-remediation-2026-12-23/
+?? services/user-service/test/phase2_6_3a_ledger_and_concurrency.test.ts
+
+Prisma schema status: packages/database/prisma/schema.prisma NOT MODIFIED.

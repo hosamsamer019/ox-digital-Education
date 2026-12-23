@@ -354,7 +354,15 @@ export const MonthlyFeeAccessControlService = {
     }
 
     // Automatic Reactivation Branch (Requires full payment of all overdue monthly fees)
-    if (!hasOverdueMonthlyFee && student.financialAccessStatus === 'RESTRICTED') {
+    // Phase 2.6.1 (POLICY 03 / POLICY 06): Allow activating LOCKED students ONLY on explicit
+    // Primary Manager collection approval ('MANAGER_COLLECTION_APPROVAL'), while RESTRICTED
+    // students can reactivate once all overdue monthly obligations are cleared.
+    const canActivate =
+      !hasOverdueMonthlyFee &&
+      (student.financialAccessStatus === 'RESTRICTED' ||
+        (student.financialAccessStatus === 'LOCKED' && triggeredBy === 'MANAGER_COLLECTION_APPROVAL'));
+
+    if (canActivate) {
       await db.user.update({
         where: { id: studentId },
         data: { financialAccessStatus: 'ACTIVE' }

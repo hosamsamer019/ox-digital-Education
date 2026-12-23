@@ -1,0 +1,237 @@
+﻿=== GIT BASELINE VERIFICATION (ZERO GIT MUTATIONS) ===
+Branch: main
+HEAD:   1a0f96525a066ecf8e5cc7e9f801b07c225574e7
+
+=== GIT STATUS BEFORE PHASE 2.6.1 ===
+ M apps/frontend/src/app/components/shared/AccountSettingsPage.tsx
+ M apps/frontend/src/app/components/shared/SharedLayout.tsx
+ M apps/frontend/src/app/components/student-center/LessonsPage.tsx
+ M apps/frontend/src/app/components/student-center/StudentCenterDashboard.tsx
+ M apps/frontend/src/app/components/student-center/VideosPage.tsx
+ M apps/frontend/src/app/components/student-online/StudentOnlineDashboard.tsx
+ M apps/frontend/src/app/components/student-online/VideosPage.tsx
+ M apps/frontend/src/app/components/student-shared/BrdUnifiedLecturePage.tsx
+ M apps/frontend/src/app/components/teacher/TeacherBrdContentManagerPage.tsx
+ M apps/frontend/src/app/components/teacher/TeacherStudentsPage.tsx
+ M apps/frontend/src/app/components/video/UnifiedVideoPlayer.tsx
+ M apps/frontend/src/app/contexts/AuthContext.tsx
+ M apps/frontend/src/app/services/api.ts
+ M apps/frontend/src/app/services/course.service.ts
+ M services/analytics-service/src/controllers/analytics.controller.ts
+ M services/course-service/src/controllers/course.controller.ts
+ M services/course-service/src/routes/course.routes.ts
+ M services/user-service/src/controllers/brdSubscription.controller.ts
+ M services/user-service/src/controllers/user.controller.ts
+ M services/user-service/src/routes/brdSubscription.routes.ts
+?? apps/frontend/src/app/components/shared/AuthenticatedAvatar.tsx
+?? apps/frontend/src/app/components/video/InPlatformVideoPlayer.tsx
+?? apps/frontend/src/app/components/video/YouTubeOfficialEmbed.tsx
+?? apps/frontend/src/app/test/Phase22AvatarAuth.test.tsx
+?? apps/frontend/src/app/test/Phase23InPlatformVideoPlayer.test.tsx
+?? apps/frontend/src/app/test/Phase242SecurityRemediation.test.tsx
+?? apps/frontend/src/app/test/Phase24UnifiedDriveYouTubePlayer.test.tsx
+?? apps/frontend/src/app/utils/videoProvider.ts
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/ADDITIONAL_DEFECTS_REGISTER.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/API_AND_BROWSER_FUNCTIONAL_TEST_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/BACKEND_REMEDIATION_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/BRD_FR01_FR09_REGRESSION_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/DATABASE_AND_DATA_INTEGRITY_CONFIRMATION.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/FINAL_ACCEPTANCE_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/FINAL_GIT_STATUS.txt
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/FRONTEND_REMEDIATION_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/FULL_PLATFORM_RUNTIME_INVENTORY.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/INDEPENDENT_ADVERSARIAL_REVIEW.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/INITIAL_BASELINE_AND_GIT_PROTECTION_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/LOCAL_ENVIRONMENT_AND_DATABASE_IDENTITY_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/LOCAL_RUNTIME_HANDOVER_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/OBSERVED_ERRORS_ROOT_CAUSE_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/PROFILE_UPLOAD_INVESTIGATION_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/RESPONSIVE_RTL_SCREENSHOT_INDEX.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/ROLE_AND_TENANT_ISOLATION_REPORT.md
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/logs/initial_git_status.txt
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/logs/initial_staged_diff.txt
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/logs/initial_unstaged_diff.txt
+?? audit-results/phase-2.1-comprehensive-runtime-audit-and-stabilization-2026-12-17/logs/pre_change_hashes.txt
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/APPLICATION_SCHEMA_DEPENDENCY_MAP.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/BLK01_MISSING_COLUMNS_ANALYSIS.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/BLK02_MISSING_TABLES_AND_RELATIONS_ANALYSIS.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/DATABASE_IDENTITY_AND_READ_ONLY_CONFIRMATION.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/DESTRUCTIVE_OPERATION_RISK_REVIEW.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/EXISTING_DATA_INTEGRITY_ASSESSMENT.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/FINAL_GIT_STATUS.txt
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/FINAL_SCHEMA_SYNC_RECOMMENDATION.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/GIT_BASELINE_RECONCILIATION.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/NON_EXECUTING_DB_PUSH_CHANGE_PLAN.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/PRISMA_DATABASE_FULL_DRIFT_REPORT.md
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.1.1-read-only-schema-drift-and-git-reconciliation-2026-12-17/logs/prisma_migrate_diff_preview.sql
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/22_OPERATION_RECONCILIATION.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/BACKEND_AND_FRONTEND_SCORE_VALIDATION_REVIEW.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/DATABASE_IDENTITY_AND_ROW_COUNT_REVERIFICATION.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/FINAL_GIT_STATUS.txt
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/FINAL_SYNC_READINESS_DECISION.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/FR09_AUTHORITATIVE_PRECISION_EVIDENCE.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/FUTURE_SYNC_IMPACT_ANALYSIS.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/PRISMA_SCORE_SCHEMA_REVIEW.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/PROPOSED_SOURCE_CORRECTION.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/SCORE_FIELD_CONSISTENCY_MATRIX.md
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.1.2-read-only-schema-precision-and-sql-verification-2026-12-17/SQL_PREVIEW_STATEMENT_BY_STATEMENT_REVIEW.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/AUTHENTICATED_BROWSER_E2E_RESULTS.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/AVATAR_401_ROOT_CAUSE_AND_SECURE_REMEDIATION.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/COURSE_API_500_ROOT_CAUSE_AND_REMEDIATION.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/FINAL_EXECUTIVE_REPORT.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/FINAL_GIT_STATUS.txt
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/FINAL_PRE_SYNC_SQL_SAFETY_GATE.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/POST_SYNC_SCHEMA_VERIFICATION.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/PRE_SYNC_BACKUP_AND_SHA256_VERIFICATION.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/PRE_SYNC_ENVIRONMENT_AND_DATABASE_IDENTITY.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/REGRESSION_TEST_RESULTS.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/SCHEMA_SYNCHRONIZATION_EXECUTION_REPORT.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/SECURITY_AND_DATA_ISOLATION_REVIEW.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/SOCKET_IO_RUNTIME_VERIFICATION.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/SOURCE_CHANGE_MANIFEST.md
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/logs/pre_sync_gate_diff.sql
+?? audit-results/phase-2.2-local-schema-sync-and-runtime-remediation-2026-12-17/logs/pre_sync_git_status.txt
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/BACKEND_STREAMING_TEST_RESULTS.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/CURRENT_VIDEO_ARCHITECTURE_AND_ROOT_CAUSE.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/FINAL_EXECUTIVE_REPORT.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/FRONTEND_PLAYER_TEST_RESULTS.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/GIT_STATUS_BEFORE_AND_AFTER.txt
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/GOOGLE_DRIVE_INTEGRATION_STATUS.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/PLAYER_UX_IMPLEMENTATION.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/REAL_BROWSER_PLAYBACK_RESULTS.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/REGRESSION_TEST_RESULTS.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/VIDEO_SECURITY_AUDIT.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/VIDEO_STREAMING_IMPLEMENTATION.md
+?? audit-results/phase-2.3-secure-in-platform-video-player-2026-12-17/logs/git_status_before.txt
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/BACKEND_TEST_RESULTS.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/CURRENT_PROVIDER_URL_INVENTORY.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/FINAL_EXECUTIVE_REPORT.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/FRONTEND_TEST_RESULTS.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/GIT_STATUS_BEFORE_AND_AFTER.txt
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/GOOGLE_DRIVE_INTEGRATION_REPORT.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/PLAYER_INTEGRATION_REPORT.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/PROVIDER_CLASSIFICATION_IMPLEMENTATION.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/REAL_BROWSER_PLAYBACK_RESULTS.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/REGRESSION_TEST_RESULTS.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/VIDEO_SECURITY_AUDIT.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/YOUTUBE_INTEGRATION_REPORT.md
+?? audit-results/phase-2.4-unified-drive-youtube-playback-2026-12-17/logs/git_status_before.txt
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/BACKEND_SECURITY_AUDIT.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/FINAL_EXECUTIVE_REPORT.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/FINDINGS_AND_REMEDIATION_PLAN.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/FRONTEND_PLAYER_AUDIT.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/GIT_AND_ENVIRONMENT_BASELINE.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/GIT_STATUS_BEFORE_AND_AFTER.txt
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/GOOGLE_DRIVE_SECURITY_AND_STATUS.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/LESSON_AUTHORIZATION_AUDIT.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/REGRESSION_TEST_RESULTS.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/SECURITY_TEST_MATRIX.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/YOUTUBE_SECURITY_AND_BROWSER_RESULTS.md
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/logs/baseline_hashes.txt
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/logs/git_status_after.txt
+?? audit-results/phase-2.4.1-independent-read-only-playback-acceptance-2026-12-17/logs/git_status_before.txt
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/BACKEND_TEST_RESULTS.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/FINAL_EXECUTIVE_REPORT.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/FRONTEND_TEST_RESULTS.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/GIT_STATUS_BEFORE_AND_AFTER.txt
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/GOOGLE_DRIVE_STATUS.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/HIGH_FINDINGS_CLOSURE.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/INDEPENDENT_ADVERSARIAL_AUDIT.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/LOW_FINDINGS_STATUS.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/MEDIUM_FINDINGS_CLOSURE.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/REGRESSION_TEST_RESULTS.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/REMEDIATION_DETAILS.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/VIDEO_AUTHORIZATION_SECURITY_TESTS.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/YOUTUBE_REAL_BROWSER_RESULTS.md
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/logs/baseline_hashes.txt
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/logs/git_status_after.txt
+?? audit-results/phase-2.4.2-security-remediation-2026-12-17/logs/git_status_before.txt
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/ENDPOINT_INVENTORY.md
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/FINAL_EXECUTIVE_REPORT.md
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/GIT_STATUS_BEFORE_AND_AFTER.txt
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/INDEPENDENT_ADVERSARIAL_AUDIT.md
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/REGRESSION_TEST_RESULTS.md
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/REMEDIATION_DETAILS.md
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/SECURITY_TEST_RESULTS.md
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/SHA256_MANIFEST.txt
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/VIDEO_URL_EXPOSURE_AUDIT.md
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/logs/baseline_hashes.txt
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/logs/git_status_after.txt
+?? audit-results/phase-2.4.3-final-video-url-exposure-closure-2026-12-17/logs/git_status_before.txt
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/DRIVE_LEAST_PRIVILEGE_ACCESS_DESIGN.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/DRIVE_VIDEO_COMPATIBILITY_INVENTORY.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/ENVIRONMENT_READINESS.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/EXISTING_IMPLEMENTATION_AUDIT.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/FINAL_EXECUTIVE_REPORT.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/GIT_STATUS_BEFORE_AND_AFTER.txt
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/GOOGLE_CLOUD_SETUP_REQUIREMENTS.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/INDEPENDENT_SECURITY_REVIEW.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/OWNER_SETUP_GUIDE.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/REAL_PLAYBACK_TEST_PLAN.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/SERVICE_ACCOUNT_SECURITY_REVIEW.md
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/SHA256_MANIFEST.txt
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/logs/git_status_after.txt
+?? audit-results/phase-2.5.1-google-drive-readiness-review-2026-12-23/logs/git_status_before.txt
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/ACCOUNT_ACTIVATION_AUTHORIZATION.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/ADVERSARIAL_TEST_MATRIX.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/COURSE_AND_CURRICULUM_UX_AUDIT.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/FINAL_EXECUTIVE_REPORT.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/FINANCIAL_DATA_INTEGRITY.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/FINANCIAL_SEPARATION_OF_DUTIES.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/GIT_STATUS_BEFORE_AND_AFTER.txt
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/PAID_CONTENT_ACCESS_CONTROL_AUDIT.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/PAYMENT_VERIFICATION_AUDIT.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/PRIORITIZED_REMEDIATION_PLAN.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/SHA256_MANIFEST.txt
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/STUDENT_ACCOUNT_LIFECYCLE.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/UNRESOLVED_BUSINESS_RULES.md
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/logs/git_status_after.txt
+?? audit-results/phase-2.6-financial-security-and-account-activation-audit-2026-12-23/logs/git_status_before.txt
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/logs/git_status_before.txt
+?? services/analytics-service/test/phase2_1_runtime_stabilization.test.ts
+?? services/course-service/phase2_3_video_streaming.test.ts
+?? services/course-service/phase2_4_2_security_remediation.test.ts
+?? services/course-service/phase2_4_3_video_url_exposure.test.ts
+?? services/course-service/phase2_4_drive_and_classifier.test.ts
+?? services/course-service/src/services/googleDriveStream.service.ts
+?? services/course-service/src/services/videoProvider.service.ts
+?? services/user-service/test/phase2_1_runtime_stabilization.test.ts
+?? services/user-service/test/phase2_2_avatar_security.test.ts
+
+=== GIT STATUS AFTER PHASE 2.6.1 ===
+ M audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/logs/baseline_hashes.txt
+ M services/ai-service/src/middlewares/auth.middleware.ts
+ M services/analytics-service/src/controllers/stripe.webhook.ts
+ M services/course-service/phase2_6_1_financial_security.test.ts
+ M services/course-service/src/index.ts
+ M services/user-service/src/controllers/accounting/cashbox.controller.ts
+ M services/user-service/src/controllers/accounting/collections.controller.ts
+ M services/user-service/src/controllers/brdSubscription.controller.ts
+ M services/user-service/src/controllers/user.controller.ts
+ M services/user-service/src/services/brdSubscription.service.ts
+ M services/user-service/src/services/monthlyFeeAccessControl.service.ts
+ M services/user-service/test/phase2_6_1_financial_governance.test.ts
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/ACCESS_PRECEDENCE_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/DEFAULT_PASSWORD_SECURITY_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/FINAL_REMEDIATION_REPORT.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/FINANCIAL_INTEGRITY_AND_IDEMPOTENCY.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/FINANCIAL_LEDGER_AND_ACTIVATION_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/INDEPENDENT_ADVERSARIAL_REVIEW.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/OWNER_APPROVED_POLICIES_IMPLEMENTATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/PRICING_AND_ENROLLMENT_AUTHORIZATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/REMAINING_RISKS.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/REVERSAL_AND_REFUND_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/SOCKET_AND_CONTENT_ACCESS_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/SOURCE_CHANGE_MANIFEST.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/TEST_RESULTS.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/UNRESOLVED_SCHEMA_REQUIREMENTS.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/logs/git_status_after.txt
+

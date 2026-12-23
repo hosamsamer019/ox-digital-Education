@@ -13,6 +13,7 @@ export interface ReceiptData {
   collectedAt: Date | string;
   institutionId: string;
   status: string;
+  isPendingApproval?: boolean;
   notes?: string | null;
   institution?: { name?: string; code?: string };
   branch?: { name?: string; code?: string };
@@ -101,8 +102,13 @@ export function generateReceiptPdfBuffer(
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.setTextColor(2, 132, 199);
-  doc.text('OFFICIAL FINANCIAL RECEIPT', 105, 36, { align: 'center' });
+  if (receipt.isPendingApproval) {
+    doc.setTextColor(180, 83, 9);
+    doc.text('DRAFT RECEIPT — PENDING PRIMARY MANAGER APPROVAL', 105, 36, { align: 'center' });
+  } else {
+    doc.setTextColor(2, 132, 199);
+    doc.text('OFFICIAL FINANCIAL RECEIPT', 105, 36, { align: 'center' });
+  }
 
   // Reprint watermark / badge if applicable
   if (options.reprintCount && options.reprintCount > 0) {
@@ -147,9 +153,14 @@ export function generateReceiptPdfBuffer(
   doc.setFont('helvetica', 'bold');
   doc.text('Receipt Status:', 20, 63);
   doc.setFont('helvetica', 'normal');
-  const isCollected = receipt.status === 'COLLECTED';
-  doc.setTextColor(isCollected ? 22 : 185, isCollected ? 101 : 28, isCollected ? 52 : 28);
-  doc.text(isCollected ? 'CONFIRMED / COLLECTED' : receipt.status, 50, 63);
+  if (receipt.isPendingApproval) {
+    doc.setTextColor(180, 83, 9);
+    doc.text('PENDING PRIMARY MANAGER APPROVAL (UNCONFIRMED)', 50, 63);
+  } else {
+    const isCollected = receipt.status === 'COLLECTED';
+    doc.setTextColor(isCollected ? 22 : 185, isCollected ? 101 : 28, isCollected ? 52 : 28);
+    doc.text(isCollected ? 'CONFIRMED / COLLECTED' : receipt.status, 50, 63);
+  }
 
   // Student & Payer Box
   doc.setFont('helvetica', 'bold');

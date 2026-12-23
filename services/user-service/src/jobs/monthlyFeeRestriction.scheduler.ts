@@ -34,20 +34,21 @@ export async function executeRestrictionEvaluationCycle(asOfDate: Date = new Dat
   isJobRunningLocally = true;
 
   try {
-    // 2. Distributed cluster-wide lock across all service replicas
-    const lockRows = await db.$queryRawUnsafe<Array<{ acquired: boolean }>>(
-      `SELECT pg_try_advisory_lock(${ADVISORY_LOCK_KEY}) AS acquired;`
-    );
-    const acquired = Boolean(lockRows?.[0]?.acquired);
+    // 2. Phase 2.6.3A (H-2.4): Connection-safe transaction-scoped PostgreSQL advisory lock
+    // Acquired and automatically released on the exact same pinned DB connection when $transaction ends
+    // (eliminates Prisma connection-pool session-lock leak).
+    return await db.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        const lockRows = await (tx as any).$queryRaw`SELECT pg_try_advisory_xact_lock(${ADVISORY_LOCK_KEY}) AS acquired`;
+        const acquired = Boolean(lockRows?.[0]?.acquired);
+        if (!acquired) {
+          logger.info('[AccessControlScheduler] Another service replica currently holds the advisory lock. Skipping this cycle.');
+          return { ran: false, reason: 'DISTRIBUTED_LOCK_HELD', timestamp };
+        }
+      }
 
-    if (!acquired) {
-      logger.info('[AccessControlScheduler] Another service replica currently holds the advisory lock. Skipping this cycle.');
-      return { ran: false, reason: 'DISTRIBUTED_LOCK_HELD', timestamp };
-    }
-
-    try {
       // 3. Query all active institutions
-      const institutions = await db.institution.findMany({
+      const institutions = await tx.institution.findMany({
         where: { status: 'ACTIVE', deletedAt: null },
         select: { id: true }
       });
@@ -82,14 +83,7 @@ export async function executeRestrictionEvaluationCycle(asOfDate: Date = new Dat
         durationMs,
         timestamp
       };
-    } finally {
-      // 4. Always release distributed advisory lock
-      try {
-        await db.$queryRawUnsafe(`SELECT pg_advisory_unlock(${ADVISORY_LOCK_KEY});`);
-      } catch (unlockErr: any) {
-        logger.error(`[AccessControlScheduler] Error releasing advisory lock: ${unlockErr.message}`);
-      }
-    }
+    }, { maxWait: 10000, timeout: 60000 });
   } catch (error: any) {
     logger.error(`[AccessControlScheduler] Unhandled error during evaluation cycle: ${error.message}`);
     return { ran: false, reason: `ERROR: ${error.message}`, timestamp };

@@ -1880,22 +1880,24 @@ export const BrdSubscriptionController = {
         return res.status(403).json({ message: 'Forbidden: Accountant access only' });
       }
 
-      const { studentId, teacherId, months, amount, receivingMethod, notes } = req.body;
+      const { studentId, teacherId, months, amount, receivingMethod, notes, idempotencyKey } = req.body;
+      const institutionId = req.user?.institutionId || req.tenantContext?.institutionId || null;
 
       if (!studentId || !teacherId || !months || !amount || !receivingMethod) {
         return res.status(400).json({ message: 'studentId, teacherId, months, amount, and receivingMethod are required' });
       }
 
       const result = await BrdSubscriptionService.recordSubscriptionPayment(
-        { id: accountantId as string, role: 'ACCOUNTANT', branchId },
+        { id: accountantId as string, role: 'ACCOUNTANT', branchId, institutionId } as any,
         {
           studentId,
           teacherId,
           months,
           amount: Number(amount),
           receivingMethod,
-          notes
-        }
+          notes,
+          idempotencyKey
+        } as any
       );
 
       return res.status(201).json({

@@ -562,6 +562,9 @@ export const createUser = async (req: AuthRequest, res: Response) => {
           email,
           password: hashedPassword,
           role: role as any,
+          // Phase 2.6.1 (POLICY 04): Institutional CENTER_STUDENT accounts start LOCKED (fail-closed)
+          // until first payment and Primary Manager approval; ONLINE_STUDENT remains separate.
+          ...(role === 'CENTER_STUDENT' ? { financialAccessStatus: 'LOCKED' as any } : {}),
           academicLevel: academicLevel as any,
           country: (country || null) as any,
           educationLevel: (educationLevel || null) as any,

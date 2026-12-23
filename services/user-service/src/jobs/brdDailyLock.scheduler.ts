@@ -55,21 +55,9 @@ export async function runBrdDailyLockEvaluation(referenceDate = new Date(), inst
     return { skipped: true };
   }
 
-  // Phase 2.6.1 (H-2): PostgreSQL advisory lock prevents concurrent multi-replica scheduler runs
-  let advisoryLockAcquired = false;
-  if (typeof (db as any).$queryRaw === 'function') {
-    try {
-      const lockRows: any[] = await (db as any).$queryRaw`SELECT pg_try_advisory_lock(hashtext('ox_digital:brd_daily_lock_eval')) AS locked`;
-      advisoryLockAcquired = Boolean(lockRows?.[0]?.locked);
-      if (!advisoryLockAcquired) {
-        logger.warn('[BrdDailyLock] Another replica holds the advisory lock; skipping concurrent run.');
-        return { skipped: true };
-      }
-    } catch {
-      // Fall back to in-process lock in mocked test environments
-    }
-  }
-
+  // Phase 2.6.3A (H-2.4): Connection-safe transaction-scoped PostgreSQL advisory lock
+  // (pg_try_advisory_xact_lock inside a pinned $transaction so lock acquisition, work, and
+  // automatic release ALWAYS execute on the same pooled connection with zero lock leaks).
   isJobRunning = true;
   const cairo = getCairoDateInfo(referenceDate);
   logger.info(`[BrdDailyLock] Executing evaluation for Cairo date: ${cairo.isoDateStr} (Year: ${cairo.year}, Month: ${cairo.month}, Day: ${cairo.day}, Scope: ${institutionId || 'SYSTEM_GLOBAL'})`);
@@ -80,201 +68,219 @@ export async function runBrdDailyLockEvaluation(referenceDate = new Date(), inst
   let reminderCount = 0;
 
   try {
-    // 1. Fetch active institutional (CENTER_STUDENT) relationships only (POLICY 07: never auto-restrict ONLINE_STUDENT)
-    const enrollments = await db.studentTeacher.findMany({
-      where: {
-        status: 'ACTIVE',
-        student: {
-          role: 'CENTER_STUDENT',
-          ...(institutionId ? { institutionId } : {})
+    const executeEvaluation = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        const lockRows: any[] = await tx.$queryRaw`SELECT pg_try_advisory_xact_lock(hashtext('ox_digital:brd_daily_lock_eval')) AS locked`;
+        if (!Boolean(lockRows?.[0]?.locked)) {
+          logger.warn('[BrdDailyLock] Another replica holds the transaction advisory lock; skipping concurrent run.');
+          return { skipped: true };
         }
-      },
-      include: {
-        student: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            parentId: true,
-            institutionId: true,
-            gradeLevel: true,
-            responsibleTeacherId: true
+      }
+
+      // 1. Fetch active institutional (CENTER_STUDENT) relationships only (POLICY 07: never auto-restrict ONLINE_STUDENT)
+      const enrollments = await tx.studentTeacher.findMany({
+        where: {
+          status: 'ACTIVE',
+          student: {
+            role: 'CENTER_STUDENT',
+            ...(institutionId ? { institutionId } : {})
           }
         },
-        teacher: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            branchId: true,
-            institutionId: true
-          }
-        }
-      }
-    });
-
-    const now = referenceDate;
-
-    // Cache teacher settings
-    const teacherSettings = await db.teacherSubscriptionSetting.findMany();
-    const settingsMap = new Map(teacherSettings.map(s => [s.teacherId, s]));
-
-    for (const enr of enrollments) {
-      const studentId = enr.studentId;
-      const teacherId = enr.teacherId;
-      const student = enr.student;
-      const teacher = enr.teacher;
-
-      // Protection: Unresolved student ownership must NOT be locked (BRD Section 4.5)
-      if (!student.responsibleTeacherId && enr.creatorId === 'SYSTEM_MIGRATION') {
-        continue;
-      }
-
-      // Check if unexpired manager exception exists
-      if (enr.exceptionActiveUntil && enr.exceptionActiveUntil > now) {
-        if (enr.accessStatus !== 'ACTIVE') {
-          await db.studentTeacher.update({
-            where: { id: enr.id },
-            data: { accessStatus: 'ACTIVE' }
-          });
-        }
-        activeCount++;
-        continue;
-      }
-
-      // Look up teacher grace & lock settings
-      const setting = settingsMap.get(teacherId);
-      const lastGraceDay = setting?.lastGraceDay ?? 5;
-      const lockDay = setting?.lockDay ?? 6;
-      const lockMessage = setting?.lockMessageAr || 'تم إيقاف الوصول مؤقتاً لعدم سداد الاشتراك الشهري. يرجى مراجعة إدارة الفرع.';
-
-      // Fetch or create monthly subscription
-      let sub = await db.studentMonthlySubscription.findUnique({
-        where: {
-          studentId_teacherId_billingYear_billingMonth: {
-            studentId,
-            teacherId,
-            billingYear: cairo.year,
-            billingMonth: cairo.month
+        include: {
+          student: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              parentId: true,
+              institutionId: true,
+              gradeLevel: true,
+              responsibleTeacherId: true
+            }
+          },
+          teacher: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              branchId: true,
+              institutionId: true
+            }
           }
         }
       });
 
-      if (!sub) {
-        // Look up applicable price
-        const monthStr = `${cairo.year}-${String(cairo.month).padStart(2, '0')}`;
-        const pricing = await db.teacherGradePricing.findFirst({
-          where: {
-            teacherId,
-            grade: (student.gradeLevel as string) || 'SECONDARY_1',
-            effectiveMonth: { lte: monthStr }
-          },
-          orderBy: { effectiveMonth: 'desc' }
-        });
+      const now = referenceDate;
 
-        const price = pricing ? pricing.price : 0;
-        sub = await db.studentMonthlySubscription.create({
-          data: {
-            studentId,
-            teacherId,
-            branchId: teacher.branchId || 'DEFAULT_BRANCH',
-            billingYear: cairo.year,
-            billingMonth: cairo.month,
-            amountDue: price,
-            amountPaid: 0,
-            status: price > 0 ? 'UNPAID' : 'PAID',
-            priceSnapshot: price
+      // Cache teacher settings
+      const teacherSettings = await tx.teacherSubscriptionSetting.findMany();
+      const settingsMap = new Map<string, any>(teacherSettings.map((s: any) => [s.teacherId, s]));
+
+      for (const enr of enrollments) {
+        const studentId = enr.studentId;
+        const teacherId = enr.teacherId;
+        const student = enr.student;
+        const teacher = enr.teacher;
+
+        // Protection: Unresolved student ownership must NOT be locked (BRD Section 4.5)
+        if (!student.responsibleTeacherId && enr.creatorId === 'SYSTEM_MIGRATION') {
+          continue;
+        }
+
+        // Check if unexpired manager exception exists
+        if (enr.exceptionActiveUntil && enr.exceptionActiveUntil > now) {
+          if (enr.accessStatus !== 'ACTIVE') {
+            await tx.studentTeacher.update({
+              where: { id: enr.id },
+              data: { accessStatus: 'ACTIVE' }
+            });
+          }
+          activeCount++;
+          continue;
+        }
+
+        // Look up teacher grace & lock settings
+        const setting = settingsMap.get(teacherId);
+        const lastGraceDay = setting?.lastGraceDay ?? 5;
+        const lockDay = setting?.lockDay ?? 6;
+        const lockMessage = setting?.lockMessageAr || 'تم إيقاف الوصول مؤقتاً لعدم سداد الاشتراك الشهري. يرجى مراجعة إدارة الفرع.';
+
+        // Fetch or create monthly subscription
+        let sub = await tx.studentMonthlySubscription.findUnique({
+          where: {
+            studentId_teacherId_billingYear_billingMonth: {
+              studentId,
+              teacherId,
+              billingYear: cairo.year,
+              billingMonth: cairo.month
+            }
           }
         });
-      }
 
-      const isPaid = sub.status === 'PAID' || sub.status === 'EXEMPT';
+        if (!sub) {
+          // Look up applicable price
+          const monthStr = `${cairo.year}-${String(cairo.month).padStart(2, '0')}`;
+          const pricing = await tx.teacherGradePricing.findFirst({
+            where: {
+              teacherId,
+              grade: (student.gradeLevel as string) || 'SECONDARY_1',
+              effectiveMonth: { lte: monthStr }
+            },
+            orderBy: { effectiveMonth: 'desc' }
+          });
 
-      if (isPaid) {
-        if (enr.accessStatus !== 'ACTIVE') {
-          await db.studentTeacher.update({
-            where: { id: enr.id },
-            data: { accessStatus: 'ACTIVE' }
+          const price = pricing ? pricing.price : 0;
+          sub = await tx.studentMonthlySubscription.create({
+            data: {
+              studentId,
+              teacherId,
+              branchId: teacher.branchId || 'DEFAULT_BRANCH',
+              billingYear: cairo.year,
+              billingMonth: cairo.month,
+              amountDue: price,
+              amountPaid: 0,
+              status: price > 0 ? 'UNPAID' : 'PAID',
+              priceSnapshot: price
+            }
           });
         }
-        activeCount++;
-      } else {
-        // Unpaid subscription
-        if (cairo.day <= lastGraceDay) {
-          // In grace period
-          if (enr.accessStatus !== 'GRACE_PERIOD') {
-            await db.studentTeacher.update({
-              where: { id: enr.id },
-              data: { accessStatus: 'GRACE_PERIOD' }
-            });
 
-            // Send grace reminder once when entering grace period
-            const daysRemaining = Math.max(0, lastGraceDay - cairo.day + 1);
-            await BrdNotificationService.notifyGracePeriodReminder({
-              studentId,
-              studentName: student.name,
-              teacherName: teacher.name,
-              parentId: student.parentId,
-              daysRemaining,
-              month: cairo.month,
-              year: cairo.year
+        const isPaid = sub.status === 'PAID' || sub.status === 'EXEMPT';
+
+        if (isPaid) {
+          if (enr.accessStatus !== 'ACTIVE') {
+            await tx.studentTeacher.update({
+              where: { id: enr.id },
+              data: { accessStatus: 'ACTIVE' }
             });
-            reminderCount++;
           }
-          graceCount++;
-        } else if (cairo.day >= lockDay) {
-          // Locked
-          if (enr.accessStatus !== 'LOCKED') {
-            await db.studentTeacher.update({
-              where: { id: enr.id },
-              data: { accessStatus: 'LOCKED' }
-            });
+          activeCount++;
+        } else {
+          // Unpaid subscription
+          if (cairo.day <= lastGraceDay) {
+            // In grace period
+            if (enr.accessStatus !== 'GRACE_PERIOD') {
+              await tx.studentTeacher.update({
+                where: { id: enr.id },
+                data: { accessStatus: 'GRACE_PERIOD' }
+              });
 
-            // Record in audit log
-            await db.studentAuditLog.create({
-              data: {
+              // Send grace reminder once when entering grace period
+              const daysRemaining = Math.max(0, lastGraceDay - cairo.day + 1);
+              await BrdNotificationService.notifyGracePeriodReminder({
                 studentId,
-                eventType: 'ACCESS_LOCKED',
-                actorId: 'DAILY_SCHEDULER',
-                actorRole: 'SYSTEM',
-                details: {
-                  teacherId,
-                  month: cairo.month,
-                  year: cairo.year,
-                  lockDay,
-                  cairoDate: cairo.isoDateStr
+                studentName: student.name,
+                teacherName: teacher.name,
+                parentId: student.parentId,
+                daysRemaining,
+                month: cairo.month,
+                year: cairo.year
+              });
+              reminderCount++;
+            }
+            graceCount++;
+          } else if (cairo.day >= lockDay) {
+            // Locked
+            if (enr.accessStatus !== 'LOCKED') {
+              await tx.studentTeacher.update({
+                where: { id: enr.id },
+                data: { accessStatus: 'LOCKED' }
+              });
+
+              // Record in audit log
+              await tx.studentAuditLog.create({
+                data: {
+                  studentId,
+                  eventType: 'ACCESS_LOCKED',
+                  actorId: 'DAILY_SCHEDULER',
+                  actorRole: 'SYSTEM',
+                  details: {
+                    teacherId,
+                    month: cairo.month,
+                    year: cairo.year,
+                    lockDay,
+                    cairoDate: cairo.isoDateStr
+                  }
                 }
-              }
-            });
+              });
 
-            // Dispatch lock notification to Student, Parent, Teacher, Manager
-            await BrdNotificationService.notifyAccountLocked({
-              studentId,
-              studentName: student.name,
-              teacherId,
-              teacherName: teacher.name,
-              parentId: student.parentId,
-              month: cairo.month,
-              year: cairo.year,
-              lockMessage,
-              institutionId: teacher.institutionId || student.institutionId || ''
-            });
+              // Dispatch lock notification to Student, Parent, Teacher, Manager
+              await BrdNotificationService.notifyAccountLocked({
+                studentId,
+                studentName: student.name,
+                teacherId,
+                teacherName: teacher.name,
+                parentId: student.parentId,
+                month: cairo.month,
+                year: cairo.year,
+                lockMessage,
+                institutionId: teacher.institutionId || student.institutionId || ''
+              });
 
-            lockedCount++;
+              lockedCount++;
+            }
           }
         }
       }
-    }
 
-    logger.info(`[BrdDailyLock] Completed: Active=${activeCount}, Grace=${graceCount}, Locked=${lockedCount}, Reminders=${reminderCount}`);
-    return {
-      success: true,
-      cairoDate: cairo.isoDateStr,
-      activeCount,
-      graceCount,
-      lockedCount,
-      reminderCount
+      logger.info(`[BrdDailyLock] Completed: Active=${activeCount}, Grace=${graceCount}, Locked=${lockedCount}, Reminders=${reminderCount}`);
+      return {
+        success: true,
+        cairoDate: cairo.isoDateStr,
+        activeCount,
+        graceCount,
+        lockedCount,
+        reminderCount
+      };
     };
+
+    if (typeof (db as any).$transaction === 'function') {
+      return await (db as any).$transaction(
+        async (tx: any) => executeEvaluation(tx),
+        { maxWait: 10000, timeout: 60000 }
+      );
+    }
+    return await executeEvaluation(db);
   } catch (err: any) {
     logger.error(`[BrdDailyLock] CRITICAL Scheduler Failure: ${err.message}`);
     // Notify Managers of failure (BRD Section 7.6)
@@ -294,13 +300,6 @@ export async function runBrdDailyLockEvaluation(referenceDate = new Date(), inst
     }
     throw err;
   } finally {
-    if (advisoryLockAcquired && typeof (db as any).$queryRaw === 'function') {
-      try {
-        await (db as any).$queryRaw`SELECT pg_advisory_unlock(hashtext('ox_digital:brd_daily_lock_eval'))`;
-      } catch {
-        // Ignore unlock errors on shutdown/mock
-      }
-    }
     isJobRunning = false;
   }
 }

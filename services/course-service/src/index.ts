@@ -73,15 +73,33 @@ export const io = new Server(server, {
 });
 setIO(io);
 
-import { socketAuthMiddleware } from './socketAuth.js';
+import { socketAuthMiddleware, recheckSocketFinancialAccess } from './socketAuth.js';
 
-// Phase 1.8: Socket.IO handshake auth (session revocation fail-closed, authoritative account state,
-// mustChangePassword, institution-scoped rooms) lives in socketAuth.ts so it is behaviorally testable.
+// Phase 1.8 & 2.6.1 (C-3): Socket.IO handshake auth + live recheck for long-lived sockets
 io.use(socketAuthMiddleware);
 
 io.on('connection', (socket) => {
   logger.info(`🔌 Client connected to Course Socket: ${socket.id} (User: ${socket.data.user?.userId})`);
+
+  // Recheck authoritative financial/account state on incoming socket events
+  socket.use(async (_packet, next) => {
+    const ok = await recheckSocketFinancialAccess(socket);
+    if (!ok) {
+      return next(new Error('FINANCIAL_RESTRICTED'));
+    }
+    return next();
+  });
+
+  // Periodic background sweep for long-lived idle sockets (every 60s)
+  const recheckTimer = setInterval(() => {
+    recheckSocketFinancialAccess(socket).catch(() => {});
+  }, 60_000);
+  if (typeof (recheckTimer as any).unref === 'function') {
+    (recheckTimer as any).unref();
+  }
+
   socket.on('disconnect', () => {
+    clearInterval(recheckTimer);
     logger.info(`🔌 Client disconnected: ${socket.id}`);
   });
 });

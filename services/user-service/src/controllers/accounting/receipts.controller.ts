@@ -96,6 +96,33 @@ export const getReceiptDetails = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Forbidden: Unauthorized role for receipt access' });
     }
 
+    // Phase 2.6.3A (L-03): Expose explicit pending-approval flag on JSON receipt details
+    let isPendingApproval = collection.status === 'PENDING_APPROVAL';
+    if (!isPendingApproval && collection.status === 'COLLECTED') {
+      const brdMatch = typeof collection.notes === 'string'
+        ? collection.notes.match(/\[BRD_PAYMENT:([^\]]+)\]/)
+        : null;
+      if (brdMatch && brdMatch[1]) {
+        const subPay = await db.subscriptionPayment.findUnique({
+          where: { id: brdMatch[1] },
+          select: { status: true }
+        });
+        isPendingApproval = subPay?.status === 'PENDING_APPROVAL';
+      } else {
+        const [pendingEvt, approvedEvt] = await Promise.all([
+          db.financialAuditEvent.findFirst({
+            where: { institutionId: institutionId as string, targetEntity: 'Collection', targetEntityId: collection.id, eventType: 'COLLECTION_RECORDED_PENDING_APPROVAL' },
+            select: { id: true }
+          }),
+          db.financialAuditEvent.findFirst({
+            where: { institutionId: institutionId as string, targetEntity: 'Collection', targetEntityId: collection.id, eventType: 'COLLECTION_APPROVED' },
+            select: { id: true }
+          })
+        ]);
+        isPendingApproval = Boolean(pendingEvt && !approvedEvt);
+      }
+    }
+
     const digitalDigest = computeReceiptDigest(collection);
 
     return res.json({
@@ -129,6 +156,8 @@ export const getReceiptDetails = async (req: AuthRequest, res: Response) => {
       })),
       collectedAt: collection.collectedAt,
       status: collection.status,
+      isPendingApproval,
+      effectiveStatus: isPendingApproval ? 'PENDING_APPROVAL' : collection.status,
       digitalSignature: digitalDigest,
       notes: collection.notes
     });
@@ -210,6 +239,34 @@ export const getReceiptPdf = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Forbidden: Unauthorized role for receipt access' });
     }
 
+    // Phase 2.6.3A (L-03): Never issue a final "Approved & Collected" receipt for an unapproved collection
+    let isPendingApproval = collection.status === 'PENDING_APPROVAL';
+    if (!isPendingApproval && collection.status === 'COLLECTED') {
+      const brdMatch = typeof collection.notes === 'string'
+        ? collection.notes.match(/\[BRD_PAYMENT:([^\]]+)\]/)
+        : null;
+      if (brdMatch && brdMatch[1]) {
+        const subPay = await db.subscriptionPayment.findUnique({
+          where: { id: brdMatch[1] },
+          select: { status: true }
+        });
+        isPendingApproval = subPay?.status === 'PENDING_APPROVAL';
+      } else {
+        const [pendingEvt, approvedEvt] = await Promise.all([
+          db.financialAuditEvent.findFirst({
+            where: { institutionId: institutionId as string, targetEntity: 'Collection', targetEntityId: collection.id, eventType: 'COLLECTION_RECORDED_PENDING_APPROVAL' },
+            select: { id: true }
+          }),
+          db.financialAuditEvent.findFirst({
+            where: { institutionId: institutionId as string, targetEntity: 'Collection', targetEntityId: collection.id, eventType: 'COLLECTION_APPROVED' },
+            select: { id: true }
+          })
+        ]);
+        isPendingApproval = Boolean(pendingEvt && !approvedEvt);
+      }
+    }
+    collection.isPendingApproval = isPendingApproval;
+
     const digest = computeReceiptDigest(collection);
 
     let pdfBuffer: Buffer;
@@ -223,6 +280,10 @@ export const getReceiptPdf = async (req: AuthRequest, res: Response) => {
         reprintTimestamp: new Date()
       });
       res.setHeader('X-Receipt-Reprint', `REPRINT #${reprintCount}`);
+    } else if (isPendingApproval) {
+      // Phase 2.6.3A (L-03): Never persist an unapproved pending-approval draft as the immutable final receipt
+      pdfBuffer = generateReceiptPdfBuffer(collection);
+      res.setHeader('X-Receipt-Storage', 'PENDING_APPROVAL_DRAFT');
     } else {
       // Original Receipt: Retrieve durable persisted artifact from storage
       const persisted = getPersistedReceiptPdf(collection.receiptNumber);
@@ -315,6 +376,34 @@ export const getReceiptHtml = async (req: AuthRequest, res: Response) => {
       return res.status(403).send('<h1>Forbidden: Unauthorized role for receipt access</h1>');
     }
 
+    // Phase 2.6.3A (L-03): Never issue a final "Approved & Collected" receipt for an unapproved collection
+    let isPendingApproval = collection.status === 'PENDING_APPROVAL';
+    if (!isPendingApproval && collection.status === 'COLLECTED') {
+      const brdMatch = typeof collection.notes === 'string'
+        ? collection.notes.match(/\[BRD_PAYMENT:([^\]]+)\]/)
+        : null;
+      if (brdMatch && brdMatch[1]) {
+        const subPay = await db.subscriptionPayment.findUnique({
+          where: { id: brdMatch[1] },
+          select: { status: true }
+        });
+        isPendingApproval = subPay?.status === 'PENDING_APPROVAL';
+      } else {
+        const [pendingEvt, approvedEvt] = await Promise.all([
+          db.financialAuditEvent.findFirst({
+            where: { institutionId: institutionId as string, targetEntity: 'Collection', targetEntityId: collection.id, eventType: 'COLLECTION_RECORDED_PENDING_APPROVAL' },
+            select: { id: true }
+          }),
+          db.financialAuditEvent.findFirst({
+            where: { institutionId: institutionId as string, targetEntity: 'Collection', targetEntityId: collection.id, eventType: 'COLLECTION_APPROVED' },
+            select: { id: true }
+          })
+        ]);
+        isPendingApproval = Boolean(pendingEvt && !approvedEvt);
+      }
+    }
+    collection.isPendingApproval = isPendingApproval;
+
     const digest = computeReceiptDigest(collection);
     const formattedDate = new Date(collection.collectedAt).toLocaleString('ar-EG', {
       dateStyle: 'medium',
@@ -377,8 +466,8 @@ export const getReceiptHtml = async (req: AuthRequest, res: Response) => {
       <div class="meta-item"><strong>المحصل المسؤول:</strong> ${escapeHtml(collection.cashier?.name || collection.cashier?.email || '-')}</div>
       <div class="meta-item">
         <strong>حالة الإيصال:</strong> 
-        <span class="badge ${collection.status === 'COLLECTED' ? 'badge-paid' : 'badge-reversed'}">
-          ${collection.status === 'COLLECTED' ? 'معتمد ومحصل' : 'ملغي / مسترد'}
+        <span class="badge ${collection.status === 'REVERSED' ? 'badge-reversed' : (collection.isPendingApproval ? 'badge-reversed' : 'badge-paid')}">
+          ${collection.status === 'REVERSED' ? 'ملغي / مسترد' : (collection.isPendingApproval ? 'قيد المراجعة — بانتظار اعتماد المدير' : 'معتمد ومحصل')}
         </span>
       </div>
     </div>

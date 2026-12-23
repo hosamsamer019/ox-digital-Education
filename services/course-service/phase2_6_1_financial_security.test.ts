@@ -76,7 +76,7 @@ vi.mock('@shared/utils', async (importOriginal) => {
 
 vi.mock('./src/services/payment/index.js', () => ({
   getPaymentProvider: () => ({
-    verifyWebhook: (...args: any[]) => mockVerifyProviderWebhook(...args),
+    verifyPayment: (...args: any[]) => mockVerifyProviderWebhook(...args),
   }),
   getAvailableProviders: () => ['paymob', 'fawry'],
 }));
@@ -188,16 +188,16 @@ describe('Phase 2.6.1 — Course, Socket, Refund, Pricing & Exam Financial Secur
   });
 
   it('C-4 / POLICY 07: verified refund/void/chargeback revokes ONLY affected course enrollment idempotently', async () => {
-    // 1. Invalid webhook signature -> 400/401 fail-closed
-    mockVerifyProviderWebhook.mockResolvedValueOnce({ isValid: false });
+    // 1. Invalid webhook signature -> 400 fail-closed
+    mockVerifyProviderWebhook.mockResolvedValueOnce({ signatureValid: false, success: false });
     const badSigRes = makeRes();
-    await handleWebhook({ params: { provider: 'paymob' }, headers: {}, body: {} } as any, badSigRes);
-    expect([400, 401]).toContain(badSigRes.statusCode);
+    await handleWebhook({ params: { provider: 'paymob' }, headers: {}, body: {}, query: {} } as any, badSigRes);
+    expect(badSigRes.statusCode).toBe(400);
 
     // 2. Verified REFUNDED -> marks REFUNDED and deletes ONLY (stu-1, course-paid-1)
     mockVerifyProviderWebhook.mockResolvedValueOnce({
-      isValid: true,
-      isPaid: false,
+      signatureValid: true,
+      success: false,
       paymentState: 'REFUNDED',
       providerOrderId: 'ord-refund-1',
     });
@@ -212,7 +212,7 @@ describe('Phase 2.6.1 — Course, Socket, Refund, Pricing & Exam Financial Secur
     mockCourseEnrollmentDeleteMany.mockResolvedValueOnce({ count: 1 });
 
     const refundRes = makeRes();
-    await handleWebhook({ params: { provider: 'paymob' }, headers: {}, body: {} } as any, refundRes);
+    await handleWebhook({ params: { provider: 'paymob' }, headers: {}, body: {}, query: {} } as any, refundRes);
     expect(refundRes.statusCode).toBe(200);
     expect(mockPaymentUpdateMany).toHaveBeenCalledWith({
       where: { id: 'pay-1', status: { in: ['COMPLETED', 'PROCESSING', 'PENDING'] } },
@@ -224,8 +224,8 @@ describe('Phase 2.6.1 — Course, Socket, Refund, Pricing & Exam Financial Secur
 
     // 3. Replayed REFUNDED webhook -> idempotent no-op
     mockVerifyProviderWebhook.mockResolvedValueOnce({
-      isValid: true,
-      isPaid: false,
+      signatureValid: true,
+      success: false,
       paymentState: 'REFUNDED',
       providerOrderId: 'ord-refund-1',
     });
@@ -237,7 +237,7 @@ describe('Phase 2.6.1 — Course, Socket, Refund, Pricing & Exam Financial Secur
       courseId: 'course-paid-1',
     });
     const replayRes = makeRes();
-    await handleWebhook({ params: { provider: 'paymob' }, headers: {}, body: {} } as any, replayRes);
+    await handleWebhook({ params: { provider: 'paymob' }, headers: {}, body: {}, query: {} } as any, replayRes);
     expect(replayRes.statusCode).toBe(200);
     expect(mockCourseEnrollmentDeleteMany).toHaveBeenCalledTimes(1);
   });

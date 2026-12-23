@@ -192,57 +192,62 @@ export const reconcileCashbox = async (req: AuthRequest, res: Response) => {
     }
 
     const businessDate = new Date().toISOString().slice(0, 10);
-    const expectedClosingBalance = Number(cashbox.currentBalance);
-    const difference = actualCounted - expectedClosingBalance;
-    const isDiscrepancy = Math.abs(difference) > 0.001;
-    const status = isDiscrepancy ? 'DISCREPANCY_PENDING_INVESTIGATION' : 'BALANCED';
 
-    // Calculate aggregated shift movements for today
-    const transactions = await db.cashboxTransaction.findMany({
-      where: {
-        cashboxId: cashbox.id,
-        businessDate,
-        status: 'POSTED'
+    // Phase 2.6.3A (H-2.5): Execute lookup, balance calculation, accountant immutability check,
+    // reconciliation write, and FinancialAuditEvent atomically inside ONE transaction under pg_advisory_xact_lock.
+    const txResult: any = await db.$transaction(async (tx) => {
+      if (typeof (tx as any).$executeRaw === 'function') {
+        const lockKey = `cashbox:reconcile:${cashbox.id}:${businessDate}`;
+        await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
       }
-    });
 
-    let totalCollections = 0;
-    let totalIncomingTransfers = 0;
-    let totalOutgoingTransfers = 0;
-    let totalExpenses = 0;
+      const freshCashbox = (await (tx.cashbox as any).findFirst?.({
+        where: { id: cashbox.id, institutionId: institutionId as string, deletedAt: null }
+      })) || cashbox;
 
-    for (const tx of transactions) {
-      const amt = Number(tx.amount);
-      if (tx.type === 'COLLECTION') totalCollections += amt;
-      else if (tx.type === 'TRANSFER_IN') totalIncomingTransfers += amt;
-      else if (tx.type === 'TRANSFER_OUT') totalOutgoingTransfers += amt;
-      else if (tx.type === 'EXPENSE') totalExpenses += amt;
-      else if (tx.type === 'COLLECTION_REVERSED') totalCollections -= amt;
-      else if (tx.type === 'EXPENSE_REVERSED') totalExpenses -= amt;
-    }
-
-    const openingBalance = expectedClosingBalance - totalCollections - totalIncomingTransfers + totalOutgoingTransfers + totalExpenses;
-
-    // Phase 2.6.1 (H-1): Prevent accountants from silently overwriting an existing daily reconciliation
-    // (including a DISCREPANCY_PENDING_INVESTIGATION record). Only Primary Manager may update/resolve.
-    const existingRec = await db.cashboxReconciliation.findUnique({
-      where: {
-        cashboxId_businessDate: {
-          cashboxId: cashbox.id,
-          businessDate
+      const existingRec = await tx.cashboxReconciliation.findUnique({
+        where: {
+          cashboxId_businessDate: {
+            cashboxId: freshCashbox.id,
+            businessDate
+          }
         }
-      }
-    });
-
-    if (existingRec && !isAuthorizedPrimaryManager(req.user)) {
-      return res.status(409).json({
-        success: false,
-        error: 'RECONCILIATION_IMMUTABLE_FOR_ACCOUNTANT',
-        message: 'Forbidden: A reconciliation already exists for this cashbox today. Only the Primary Manager may review or resolve an existing reconciliation.'
       });
-    }
 
-    const reconciliation = await db.$transaction(async (tx) => {
+      if (existingRec && !isAuthorizedPrimaryManager(req.user)) {
+        return {
+          conflict: true,
+          error: 'RECONCILIATION_IMMUTABLE_FOR_ACCOUNTANT',
+          message: 'Forbidden: A reconciliation already exists for this cashbox today. Only the Primary Manager may review or resolve an existing reconciliation.'
+        };
+      }
+
+      const expectedClosingBalance = Number(freshCashbox.currentBalance);
+      const difference = actualCounted - expectedClosingBalance;
+      const isDiscrepancy = Math.abs(difference) > 0.001;
+      const status = isDiscrepancy ? 'DISCREPANCY_PENDING_INVESTIGATION' : 'BALANCED';
+
+      const transactions = (await (tx.cashboxTransaction as any).findMany?.({
+        where: { cashboxId: freshCashbox.id, businessDate, status: 'POSTED' }
+      })) || [];
+
+      let totalCollections = 0;
+      let totalIncomingTransfers = 0;
+      let totalOutgoingTransfers = 0;
+      let totalExpenses = 0;
+
+      for (const t of transactions) {
+        const amt = Number(t.amount);
+        if (t.type === 'COLLECTION') totalCollections += amt;
+        else if (t.type === 'TRANSFER_IN') totalIncomingTransfers += amt;
+        else if (t.type === 'TRANSFER_OUT') totalOutgoingTransfers += amt;
+        else if (t.type === 'EXPENSE') totalExpenses += amt;
+        else if (t.type === 'COLLECTION_REVERSED') totalCollections -= amt;
+        else if (t.type === 'EXPENSE_REVERSED') totalExpenses -= amt;
+      }
+
+      const openingBalance = expectedClosingBalance - totalCollections - totalIncomingTransfers + totalOutgoingTransfers + totalExpenses;
+
       const rec = existingRec
         ? await tx.cashboxReconciliation.update({
             where: { id: existingRec.id },
@@ -261,8 +266,8 @@ export const reconcileCashbox = async (req: AuthRequest, res: Response) => {
         : await tx.cashboxReconciliation.create({
             data: {
               institutionId: institutionId as string,
-              branchId: cashbox.branchId,
-              cashboxId: cashbox.id,
+              branchId: freshCashbox.branchId,
+              cashboxId: freshCashbox.id,
               businessDate,
               reconciledByUserId: cashierId,
               openingBalance: Math.max(0, openingBalance),
@@ -281,20 +286,30 @@ export const reconcileCashbox = async (req: AuthRequest, res: Response) => {
       await tx.financialAuditEvent.create({
         data: {
           institutionId: institutionId as string,
-          branchId: cashbox.branchId,
+          branchId: freshCashbox.branchId,
           actorUserId: cashierId,
           actorRole: (userRole as any) || 'ACCOUNTANT',
-          entityType: 'CASHBOX_RECONCILIATION',
-          entityId: rec.id,
-          action: existingRec ? 'RECONCILIATION_UPDATED' : 'RECONCILIATION_SUBMITTED',
-          beforeState: existingRec ? { status: existingRec.status, difference: Number(existingRec.difference) } : undefined,
-          afterState: { status: rec.status, expectedClosingBalance, actualCountedClosingBalance: actualCounted, difference },
-          reason: notes || `Cashbox reconciliation for ${businessDate}`
+          targetEntity: 'CashboxReconciliation',
+          targetEntityId: rec.id,
+          eventType: existingRec ? 'RECONCILIATION_UPDATED' : 'RECONCILIATION_SUBMITTED',
+          oldState: existingRec ? { status: existingRec.status, difference: Number(existingRec.difference) } : undefined,
+          newState: { status: rec.status, expectedClosingBalance, actualCountedClosingBalance: actualCounted, difference },
+          metadata: { reason: notes || `Cashbox reconciliation for ${businessDate}` }
         }
       });
 
-      return rec;
+      return { conflict: false, reconciliation: rec, isDiscrepancy, expectedClosingBalance, difference };
     });
+
+    if (txResult.conflict) {
+      return res.status(409).json({
+        success: false,
+        error: txResult.error,
+        message: txResult.message
+      });
+    }
+
+    const { reconciliation, isDiscrepancy, expectedClosingBalance, difference } = txResult;
 
     // High Priority Notification to Primary Manager if discrepancy detected
     if (isDiscrepancy) {

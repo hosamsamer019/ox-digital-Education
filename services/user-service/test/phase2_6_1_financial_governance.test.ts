@@ -69,6 +69,7 @@ const txMock: any = {
   },
   cashboxTransaction: { create: (...a: any[]) => mockCashboxTxCreate(...a) },
   cashboxReconciliation: {
+    findUnique: (...a: any[]) => mockCashboxRecFindUnique(...a),
     create: (...a: any[]) => mockCashboxRecCreate(...a),
     update: (...a: any[]) => mockCashboxRecUpdate(...a),
   },
@@ -398,4 +399,7 @@ describe('Phase 2.6.1 — Financial Governance, SoD, Activation & Integrity', ()
     });
     expect(mockUserUpdate).toHaveBeenCalledWith({
       where: { id: 'stu-1' },
-      data: { financialAccessStatus: 'RESTRICTED'
+      data: { financialAccessStatus: 'RESTRICTED' },
+    });
+  });
+});

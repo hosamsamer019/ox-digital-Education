@@ -1,0 +1,47 @@
+﻿ M audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/logs/baseline_hashes.txt
+ M services/ai-service/src/middlewares/auth.middleware.ts
+ M services/analytics-service/src/controllers/stripe.webhook.ts
+ M services/course-service/phase2_6_1_financial_security.test.ts
+ M services/course-service/src/index.ts
+ M services/user-service/src/controllers/accounting/cashbox.controller.ts
+ M services/user-service/src/controllers/accounting/collections.controller.ts
+ M services/user-service/src/controllers/brdSubscription.controller.ts
+ M services/user-service/src/controllers/user.controller.ts
+ M services/user-service/src/services/brdSubscription.service.ts
+ M services/user-service/src/services/monthlyFeeAccessControl.service.ts
+ M services/user-service/test/phase2_6_1_financial_governance.test.ts
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/ACCESS_PRECEDENCE_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/DEFAULT_PASSWORD_SECURITY_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/FINAL_REMEDIATION_REPORT.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/FINANCIAL_INTEGRITY_AND_IDEMPOTENCY.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/FINANCIAL_LEDGER_AND_ACTIVATION_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/GIT_STATUS_BEFORE_AND_AFTER.txt
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/INDEPENDENT_ADVERSARIAL_REVIEW.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/OWNER_APPROVED_POLICIES_IMPLEMENTATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/PRICING_AND_ENROLLMENT_AUTHORIZATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/REMAINING_RISKS.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/REVERSAL_AND_REFUND_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/SHA256_MANIFEST.txt
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/SOCKET_AND_CONTENT_ACCESS_REMEDIATION.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/SOURCE_CHANGE_MANIFEST.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/TEST_RESULTS.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/UNRESOLVED_SCHEMA_REQUIREMENTS.md
+?? audit-results/phase-2.6.1-financial-security-remediation-2026-12-23/logs/git_status_after.txt
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/FINAL_INDEPENDENT_AUDIT.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/FINANCIAL_ACCESS_AND_ACTIVATION_VERIFICATION.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/H2_CONCURRENCY_SOURCE_ASSESSMENT.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/LEDGER_CONSISTENCY_REVIEW.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/OPEN_FINDINGS_AND_RISKS.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/OWNER_POLICY_COMPLIANCE_MATRIX.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/PHASE_2_6_1_SOURCE_VERIFICATION.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/POSTGRES_CONCURRENCY_TEST_PLAN.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/PRICING_AND_PASSWORD_SECURITY_VERIFICATION.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/REVERSAL_AND_REFUND_VERIFICATION.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/SCHEMA_CHANGE_S01_PENDING_ACTIVATION.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/SCHEMA_CHANGE_S02_PENDING_APPROVAL.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/SCHEMA_CHANGE_S03_PROVIDER_ORDER_UNIQUE.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/SCHEMA_CHANGE_S04_SUBSCRIPTION_STATUS_ENUM.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/SOCKET_AND_ENROLLMENT_VERIFICATION.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/TEST_RESULTS.md
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/logs/git_status_after.txt
+?? audit-results/phase-2.6.2-independent-financial-verification-2026-12-23/logs/git_status_before.txt

@@ -1,0 +1,9 @@
+# Phase 2.6.1 — Remaining Risks & Limitations
+
+| # | Category | Severity | Description | Next Action |
+|---|---|---|---|---|
+| **1** | Concurrency Verification (`H-2`) | **Medium (Untested)** | Advisory locks (`pg_advisory_xact_lock`, `pg_try_advisory_lock`) and atomic idempotency were verified with mocked unit tests only; real PostgreSQL concurrency contention tests have not yet been executed. | Execute real concurrency integration tests against the authorized disposable Postgres DB in the next DB-write-authorized phase. |
+| **2** | Schema-Blocked Enums & Constraints | **Medium (`BLOCKED BY SCHEMA APPROVAL`)** | `FinancialAccessStatus.PENDING_ACTIVATION`, `CollectionStatus.PENDING_APPROVAL`, `Payment.providerOrderId @unique`, and typed `SubscriptionPayment.status` enum require separate schema/migration approval. | Owner approval for Phase 2.6.2 migration (`UNRESOLVED_SCHEMA_REQUIREMENTS.md`). |
+| **3** | Minor Polish — Receipt Sequence Order | **Low** | In `brdSubscription.service.ts:recordSubscriptionPayment`, `branchReceiptCounter.upsert` runs before the `idempotencyKey` lookup, meaning a replayed request with the same `idempotencyKey` could burn a receipt sequence number without creating a duplicate payment. | Move `idempotencyKey` check above `branchReceiptCounter.upsert` in next cleanup pass. |
+| **4** | Minor Polish — Accountant Roster Display | **Low** | `brdSubscription.controller.ts:1853` (`getAccountantStudents`) displays raw `e.accessStatus` rather than `resolveAuthoritativeAccessStatus(e.accessStatus, e.student.financialAccessStatus)`. Does not affect paid-content enforcement. | Update display field in next cleanup pass. |
+| **5** | Deferred Scope | **Informational** | Google Drive live playback remains postponed (`BLOCKED — OWNER CONFIGURATION REQUIRED`); Course Cover Image & Curriculum UX improvements from Phase 2.6 remain planned for a separate UX phase. | Separate owner-authorized phases. |

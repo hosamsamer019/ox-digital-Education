@@ -108,10 +108,11 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
       });
     }
 
-    // Teacher-Scoped All-Eligible-Teachers AI Financial Access Enforcement
-    if (dbUser.role === 'CENTER_STUDENT' || dbUser.role === 'ONLINE_STUDENT') {
+    // Phase 2.6.1 (POLICY 01 / C-1): Enforce authoritative financial access for ALL student roles
+    const upperRole = (dbUser.role || '').toUpperCase();
+    if (upperRole === 'CENTER_STUDENT' || upperRole === 'ONLINE_STUDENT' || upperRole === 'STUDENT') {
       const teacherLinks = await db.studentTeacher.findMany({
-        where: { studentId: dbUser.id, status: 'ACTIVE' },
+        where: { studentId: dbUser.id },
         select: { status: true, accessStatus: true, exceptionActiveUntil: true }
       });
 

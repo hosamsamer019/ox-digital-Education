@@ -8,6 +8,46 @@ import { logger } from '@shared/utils';
  * GET /api/accounting/reports/summary
  * Executive financial health KPI overview with strict branch and date-range scoping
  */
+/**
+ * Phase 2.6.3A (L-03): Resolve collection IDs that are still pending Primary Manager approval
+ * so unapproved collections are NEVER reported as confirmed institutional revenue.
+ */
+async function resolvePendingApprovalCollectionIds(institutionId: string): Promise<string[]> {
+  const [pendingEvents, approvedEvents, pendingBrdPayments] = await Promise.all([
+    db.financialAuditEvent.findMany({
+      where: { institutionId, targetEntity: 'Collection', eventType: 'COLLECTION_RECORDED_PENDING_APPROVAL' },
+      select: { targetEntityId: true }
+    }),
+    db.financialAuditEvent.findMany({
+      where: { institutionId, targetEntity: 'Collection', eventType: 'COLLECTION_APPROVED' },
+      select: { targetEntityId: true }
+    }),
+    db.subscriptionPayment.findMany({
+      where: { status: 'PENDING_APPROVAL', student: { institutionId } },
+      select: { id: true }
+    })
+  ]);
+  const approvedSet = new Set(approvedEvents.map(e => e.targetEntityId));
+  const pendingCollectionIds = pendingEvents
+    .map(e => e.targetEntityId)
+    .filter(id => !approvedSet.has(id));
+
+  if (pendingBrdPayments.length > 0) {
+    const mirroredPending = await db.collection.findMany({
+      where: {
+        institutionId,
+        status: 'COLLECTED',
+        OR: pendingBrdPayments.map(p => ({ notes: { contains: `[BRD_PAYMENT:${p.id}]` } }))
+      },
+      select: { id: true }
+    });
+    for (const m of mirroredPending) {
+      if (!pendingCollectionIds.includes(m.id)) pendingCollectionIds.push(m.id);
+    }
+  }
+  return pendingCollectionIds;
+}
+
 export const getFinancialSummary = async (req: AuthRequest, res: Response) => {
   try {
     const scope = await resolveAccountingReportScope(req);
@@ -55,20 +95,40 @@ export const getFinancialSummary = async (req: AuthRequest, res: Response) => {
       }
     }
 
-    // 1. Total Collections (Lifetime/Filtered & MTD)
-    const [allCollections, mtdCollections] = await Promise.all([
+    // Phase 2.6.3A (L-03): Identify pending-approval collections so unapproved amounts are NEVER
+    // counted as confirmed institutional revenue in summary totals.
+    const pendingCollectionIds = await resolvePendingApprovalCollectionIds(scope.institutionId as string);
+
+    const confirmedCollectionWhere: any = pendingCollectionIds.length > 0
+      ? { ...collectionWhere, id: { notIn: pendingCollectionIds } }
+      : collectionWhere;
+
+    // 1. Total Confirmed Collections (excluding pending-approval collections) & MTD
+    const [allCollections, mtdCollections, pendingCollectionsAgg] = await Promise.all([
       db.collection.aggregate({
-        where: collectionWhere,
+        where: confirmedCollectionWhere,
+        _sum: { amountCollected: true },
+        _count: { id: true }
+      }),
+      db.collection.aggregate({
+        where: {
+          ...confirmedCollectionWhere,
+          collectedAt: {
+            ...(confirmedCollectionWhere.collectedAt || {}),
+            gte: dateRange.startDate && dateRange.startDate > startOfMonth ? dateRange.startDate : startOfMonth
+          }
+        },
         _sum: { amountCollected: true },
         _count: { id: true }
       }),
       db.collection.aggregate({
         where: {
           ...collectionWhere,
-          collectedAt: {
-            ...(collectionWhere.collectedAt || {}),
-            gte: dateRange.startDate && dateRange.startDate > startOfMonth ? dateRange.startDate : startOfMonth
-          }
+          status: undefined,
+          OR: [
+            { status: 'PENDING_APPROVAL' },
+            ...(pendingCollectionIds.length > 0 ? [{ id: { in: pendingCollectionIds } }] : [])
+          ]
         },
         _sum: { amountCollected: true },
         _count: { id: true }
@@ -148,6 +208,10 @@ export const getFinancialSummary = async (req: AuthRequest, res: Response) => {
       receivables: {
         totalArrears,
         overdueObligationsCount: overdueObligations.length
+      },
+      pendingApproval: {
+        pendingCollectionsAmount: Number(pendingCollectionsAgg._sum.amountCollected || 0),
+        pendingCollectionsCount: pendingCollectionsAgg._count.id
       }
     });
   } catch (error: any) {
@@ -299,6 +363,12 @@ export const getIncomeBreakdown = async (req: AuthRequest, res: Response) => {
 
     if (scope.branchId) {
       collectionWhere.branchId = scope.branchId;
+    }
+
+    // Phase 2.6.3A (L-03): Exclude pending-approval collections from confirmed income breakdown
+    const pendingCollectionIds = await resolvePendingApprovalCollectionIds(scope.institutionId as string);
+    if (pendingCollectionIds.length > 0) {
+      collectionWhere.id = { notIn: pendingCollectionIds };
     }
 
     const tenders = await db.collectionTender.findMany({

@@ -110,6 +110,12 @@ export const createPayment = async (req: AuthRequest, res: Response) => {
       customerName: userName,
     });
 
+    // Phase 2.6.3A (H-2.6): Normalize empty/whitespace providerOrderId to null to prevent empty-string collisions
+    const normalizedProviderOrderId =
+      typeof intent.providerOrderId === 'string' && intent.providerOrderId.trim().length > 0
+        ? intent.providerOrderId.trim()
+        : null;
+
     // Record in database with authoritative institutionId & branchId
     const payment = await (db as any).payment.create({
       data: {
@@ -120,7 +126,7 @@ export const createPayment = async (req: AuthRequest, res: Response) => {
         currency: 'EGP',
         status: 'PENDING',
         provider: normalizedProvider,
-        providerOrderId: intent.providerOrderId,
+        providerOrderId: normalizedProviderOrderId,
         courseId,
       },
     });
@@ -195,9 +201,12 @@ export const handleWebhook = async (req: Request, res: Response) => {
         // Phase 1.12 (PAY-01): model Payment has no Prisma `course` relation — query Payment without `include: { course: true }`
         // and fetch Course separately so real Prisma Client never throws PrismaClientValidationError.
         const payment = await tx.payment.findFirst({
-          where: lookupIds.length > 1
-            ? { providerOrderId: { in: lookupIds } }
-            : { providerOrderId: verification.providerOrderId },
+          where: {
+            provider: providerName.toLowerCase(),
+            ...(lookupIds.length > 1
+              ? { providerOrderId: { in: lookupIds } }
+              : { providerOrderId: verification.providerOrderId }),
+          },
         });
 
         if (!payment) {
@@ -309,9 +318,12 @@ export const handleWebhook = async (req: Request, res: Response) => {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
           }
           const existing = await tx.payment.findFirst({
-            where: lookupIds.length > 1
-              ? { providerOrderId: { in: lookupIds } }
-              : { providerOrderId: verification.providerOrderId },
+            where: {
+              provider: providerName.toLowerCase(),
+              ...(lookupIds.length > 1
+                ? { providerOrderId: { in: lookupIds } }
+                : { providerOrderId: verification.providerOrderId }),
+            },
           });
           if (!existing) return;
           if (existing.provider && String(existing.provider).toLowerCase() !== providerName.toLowerCase()) {
@@ -353,8 +365,8 @@ export const handleWebhook = async (req: Request, res: Response) => {
         }
         const existing = await tx.payment.findFirst({
           where: failLookupIds.length > 1
-            ? { providerOrderId: { in: failLookupIds } }
-            : { providerOrderId: verification.providerOrderId },
+            ? { provider: providerName.toLowerCase(), providerOrderId: { in: failLookupIds } }
+            : { provider: providerName.toLowerCase(), providerOrderId: verification.providerOrderId },
         });
         if (existing) {
           if (existing.provider && String(existing.provider).toLowerCase() !== providerName.toLowerCase()) {
@@ -370,7 +382,7 @@ export const handleWebhook = async (req: Request, res: Response) => {
         }
         // Fallback for unit-test mocks that only stub updateMany without findFirst
         await tx.payment.updateMany({
-          where: { providerOrderId: verification.providerOrderId, status: 'PENDING' },
+          where: { provider: providerName.toLowerCase(), providerOrderId: verification.providerOrderId, status: 'PENDING' },
           data: { status: 'FAILED' },
         });
       });

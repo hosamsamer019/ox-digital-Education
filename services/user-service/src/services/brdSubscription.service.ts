@@ -253,13 +253,15 @@ export const BrdSubscriptionService = {
       if (existingParent) {
         resolvedParentId = existingParent.id;
       } else {
-        const pPass = parentPassword || 'Parent@123456';
+        const usedAutoParentPassword = !parentPassword;
+        const pPass = parentPassword || `${crypto.randomBytes(18).toString('base64url')}!A1`;
         const hashed = await bcrypt.hash(pPass, 10);
         const newParent = await db.user.create({
           data: {
             name: parentName || 'ولي أمر',
             email: pEmail,
             password: hashed,
+            mustChangePassword: usedAutoParentPassword,
             phone: parentPhone || null,
             role: 'PARENT',
             institutionId: teacherUser.institutionId || null,
@@ -786,6 +788,39 @@ export const BrdSubscriptionService = {
     }
 
     return await db.$transaction(async (tx) => {
+      // 0. Phase 2.6.3A (H-2.1): Check idempotency key + payload hash FIRST (before month loop
+      // and before allocating any receipt counter) so post-approval retries replay cleanly.
+      const idempotencyKey = (params as any).idempotencyKey as string | undefined;
+      const instId = teacher.institutionId || (accountantUser as any).institutionId || null;
+      const requestHash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ studentId, teacherId, months, amount, receivingMethod }))
+        .digest('hex');
+
+      if (idempotencyKey && instId) {
+        if (typeof (tx as any).$executeRaw === 'function') {
+          const lockKey = `brd:pay:${instId}:${idempotencyKey}`;
+          await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+        }
+        const existingIdemp = await tx.financialIdempotencyRecord.findUnique({
+          where: {
+            institutionId_idempotencyKey: {
+              institutionId: instId,
+              idempotencyKey
+            }
+          }
+        });
+        if (existingIdemp) {
+          if (existingIdemp.requestHash && existingIdemp.requestHash !== requestHash) {
+            const err: any = new Error('Idempotency key already used with a different payment payload');
+            err.status = 409;
+            err.code = 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH';
+            throw err;
+          }
+          return existingIdemp.responsePayload as any;
+        }
+      }
+
       // 1. Fetch or create the requested monthly subscriptions
       const subscriptions = [];
       let calculatedTotalDue = 0;
@@ -865,7 +900,7 @@ export const BrdSubscriptionService = {
         );
       }
 
-      // 2. Generate unique sequential receipt number for the branch
+      // 3. Generate unique sequential receipt number for the branch (only after idempotency miss)
       const counter = await tx.branchReceiptCounter.upsert({
         where: { branchId: accountantUser.branchId as string },
         update: { lastSequence: { increment: 1 } },
@@ -880,30 +915,6 @@ export const BrdSubscriptionService = {
       const branchCode = branchRecord?.code || 'BR';
       const seqStr = String(counter.lastSequence).padStart(5, '0');
       const receiptNumber = `REC-${branchCode}-${seqStr}`;
-
-      // 3. Phase 2.6.1 (POLICY 02, POLICY 03, C-2, H-2):
-      // - Optional idempotency guard inside transaction
-      // - Create SubscriptionPayment as PENDING_APPROVAL (never auto-activates student!)
-      // - Reflect into authoritative institutional Collection + Cashbox + FinancialAuditEvent atomically
-      const idempotencyKey = (params as any).idempotencyKey as string | undefined;
-      const instId = teacher.institutionId || (accountantUser as any).institutionId || null;
-      if (idempotencyKey && instId) {
-        if (typeof (tx as any).$executeRaw === 'function') {
-          const lockKey = `brd:pay:${instId}:${idempotencyKey}`;
-          await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
-        }
-        const existingIdemp = await tx.financialIdempotencyRecord.findUnique({
-          where: {
-            institutionId_idempotencyKey: {
-              institutionId: instId,
-              idempotencyKey
-            }
-          }
-        });
-        if (existingIdemp) {
-          return existingIdemp.responsePayload as any;
-        }
-      }
 
       const payment = await tx.subscriptionPayment.create({
         data: {
@@ -949,7 +960,9 @@ export const BrdSubscriptionService = {
         }
       });
 
-      // 6. POLICY 02: Mirror into authoritative Institutional Collection + Branch Cashbox (zero duplicate credit)
+      // 6. Phase 2.6.3A (POLICY 02 & L-03): Mirror into Institutional Collection with DEFERRED Cashbox credit.
+      // Cashbox balance is credited ONLY upon Primary Manager approval (approveSubscriptionPayment),
+      // so pending amounts never inflate confirmed Cashbox balances.
       let mirroredCollectionId: string | null = null;
       if (instId) {
         const mappedMethod = receivingMethod === 'CASH'
@@ -957,40 +970,16 @@ export const BrdSubscriptionService = {
           : receivingMethod === 'BANK_TRANSFER'
             ? 'BANK_TRANSFER'
             : 'OTHER';
-        let activeCashbox: any = null;
-        if (mappedMethod === 'CASH') {
-          activeCashbox = await tx.cashbox.findFirst({
-            where: {
-              institutionId: instId,
-              branchId: accountantUser.branchId as string,
-              status: 'ACTIVE',
-              deletedAt: null
-            }
-          });
-          if (activeCashbox) {
-            const updatedCashbox = await tx.cashbox.update({
-              where: { id: activeCashbox.id },
-              data: { currentBalance: { increment: amount } }
-            });
-            await tx.cashboxTransaction.create({
-              data: {
+        const activeCashbox = mappedMethod === 'CASH'
+          ? await tx.cashbox.findFirst({
+              where: {
                 institutionId: instId,
                 branchId: accountantUser.branchId as string,
-                cashboxId: activeCashbox.id,
-                type: 'COLLECTION',
-                amount,
-                balanceAfter: updatedCashbox.currentBalance,
-                businessDate: new Date().toISOString().slice(0, 10),
-                actorUserId: accountantUser.id,
-                actorRole: 'ACCOUNTANT',
-                referenceType: 'BRD_SUBSCRIPTION_PAYMENT',
-                referenceId: payment.id,
-                notes: `[BRD_PAYMENT:${payment.id}] Receipt #${receiptNumber} - ${monthsCoveredStr}`,
-                status: 'POSTED'
+                status: 'ACTIVE',
+                deletedAt: null
               }
-            });
-          }
-        }
+            })
+          : null;
 
         const mirroredCollection = await tx.collection.create({
           data: {
@@ -1001,10 +990,10 @@ export const BrdSubscriptionService = {
             studentId,
             receiptNumber,
             amountCollected: amount,
-            allocatedAmount: amount,
-            unallocatedAmount: 0,
+            allocatedAmount: 0,
+            unallocatedAmount: amount,
             paymentMethod: mappedMethod as any,
-            status: 'COLLECTED',
+            status: 'PENDING_APPROVAL',
             notes: `[BRD_PAYMENT:${payment.id}] ${notes || monthsCoveredStr}`,
             receiptPdfUrl: `/storage/receipts/${receiptNumber}.pdf`
           }
@@ -1017,10 +1006,10 @@ export const BrdSubscriptionService = {
             branchId: accountantUser.branchId as string,
             actorUserId: accountantUser.id,
             actorRole: 'ACCOUNTANT',
-            entityType: 'SUBSCRIPTION_PAYMENT',
-            entityId: payment.id,
-            action: 'BRD_PAYMENT_RECORDED_PENDING_APPROVAL',
-            afterState: {
+            targetEntity: 'SubscriptionPayment',
+            targetEntityId: payment.id,
+            eventType: 'BRD_PAYMENT_RECORDED_PENDING_APPROVAL',
+            newState: {
               paymentId: payment.id,
               collectionId: mirroredCollectionId,
               receiptNumber,
@@ -1031,7 +1020,7 @@ export const BrdSubscriptionService = {
               monthsCovered: monthsCoveredStr,
               status: 'PENDING_APPROVAL'
             },
-            reason: notes || `BRD subscription payment #${receiptNumber} pending manager approval`
+            metadata: { reason: notes || `BRD subscription payment #${receiptNumber} pending manager approval` }
           }
         });
       }
@@ -1143,6 +1132,48 @@ export const BrdSubscriptionService = {
         data: { status: 'CONFIRMED' }
       });
 
+      // Phase 2.6.3A (L-01 / L-03): Credit Cashbox & mark mirrored Collection allocated ONLY upon Primary Manager approval
+      const instId = payment.student?.institutionId || managerUser.institutionId || null;
+      if (instId) {
+        if (payment.receivingMethod === 'CASH') {
+          const activeCashbox = await tx.cashbox.findFirst({
+            where: { institutionId: instId, branchId: payment.branchId, status: 'ACTIVE', deletedAt: null }
+          });
+          if (activeCashbox) {
+            const updatedCashbox = await tx.cashbox.update({
+              where: { id: activeCashbox.id },
+              data: { currentBalance: { increment: payment.totalAmount } }
+            });
+            await tx.cashboxTransaction.create({
+              data: {
+                institutionId: instId,
+                branchId: payment.branchId,
+                cashboxId: activeCashbox.id,
+                type: 'COLLECTION',
+                amount: payment.totalAmount,
+                balanceAfter: updatedCashbox.currentBalance,
+                businessDate: now.toISOString().slice(0, 10),
+                actorUserId: managerUser.id,
+                actorRole: 'PRIMARY_MANAGER',
+                referenceType: 'BRD_SUBSCRIPTION_PAYMENT',
+                referenceId: payment.id,
+                notes: `[BRD_PAYMENT:${payment.id}] Approved by Primary Manager`,
+                status: 'POSTED'
+              }
+            });
+          }
+        }
+        const mirroredCol = await (tx.collection as any).findFirst?.({
+          where: { institutionId: instId, notes: { contains: `[BRD_PAYMENT:${payment.id}]` } }
+        });
+        if (mirroredCol) {
+          await tx.collection.update({
+            where: { id: mirroredCol.id },
+            data: { status: 'COLLECTED', allocatedAmount: payment.totalAmount, unallocatedAmount: 0 }
+          });
+        }
+      }
+
       const teacherIds = new Set<string>();
       for (const item of payment.items) {
         if (item.subscription?.teacherId) {
@@ -1229,12 +1260,12 @@ export const BrdSubscriptionService = {
             branchId: payment.branchId,
             actorUserId: managerUser.id,
             actorRole: 'PRIMARY_MANAGER',
-            entityType: 'SUBSCRIPTION_PAYMENT',
-            entityId: payment.id,
-            action: 'BRD_PAYMENT_APPROVED',
-            beforeState: { status: 'PENDING_APPROVAL' },
-            afterState: { status: 'CONFIRMED', resolvedAccessStatus },
-            reason: notes || `Approved BRD payment ${payment.id}`
+            targetEntity: 'SubscriptionPayment',
+            targetEntityId: payment.id,
+            eventType: 'BRD_PAYMENT_APPROVED',
+            oldState: { status: 'PENDING_APPROVAL' },
+            newState: { status: 'CONFIRMED', resolvedAccessStatus },
+            metadata: { reason: notes || `Approved BRD payment ${payment.id}` }
           }
         });
       }
@@ -1352,11 +1383,11 @@ export const BrdSubscriptionService = {
           branchId: payment.branchId,
           actorUserId: accountantUser.id,
           actorRole: 'ACCOUNTANT',
-          entityType: 'SUBSCRIPTION_PAYMENT',
-          entityId: payment.id,
-          action: 'BRD_CANCELLATION_REQUESTED',
-          afterState: { adjustmentId: adjustment.id, amount: payment.totalAmount },
-          reason: reason.trim()
+          targetEntity: 'SubscriptionPayment',
+          targetEntityId: payment.id,
+          eventType: 'BRD_CANCELLATION_REQUESTED',
+          newState: { adjustmentId: adjustment.id, amount: payment.totalAmount },
+          metadata: { reason: reason.trim() }
         }
       });
 
@@ -1450,11 +1481,11 @@ export const BrdSubscriptionService = {
               branchId: payment.branchId,
               actorUserId: managerUser.id,
               actorRole: 'PRIMARY_MANAGER',
-              entityType: 'SUBSCRIPTION_PAYMENT',
-              entityId: payment.id,
-              action: 'BRD_CANCELLATION_REJECTED',
-              afterState: { adjustmentId: rejectedAdj.id, decision: 'REJECT' },
-              reason: cancellationReason
+              targetEntity: 'SubscriptionPayment',
+              targetEntityId: payment.id,
+              eventType: 'BRD_CANCELLATION_REJECTED',
+              newState: { adjustmentId: rejectedAdj.id, decision: 'REJECT' },
+              metadata: { reason: cancellationReason }
             }
           });
         }
@@ -1486,16 +1517,61 @@ export const BrdSubscriptionService = {
         });
       }
 
-      // Post compensating cashbox reversal if cash was originally collected
-      if (instId && payment.receivingMethod === 'CASH') {
+      // Phase 2.6.3A (L-01 & L-04):
+      // 1. Mark mirrored institutional Collection as REVERSED (so cancelled BRD payment never counts as revenue)
+      // 2. Credit/Debit Cashbox ONLY if payment was previously CONFIRMED, enforcing non-negative balance floor!
+      if (instId) {
+        const mirroredCol = await (tx.collection as any).findFirst?.({
+          where: { institutionId: instId, notes: { contains: `[BRD_PAYMENT:${payment.id}]` } }
+        });
+        if (mirroredCol && mirroredCol.status !== 'REVERSED') {
+          await tx.collection.update({
+            where: { id: mirroredCol.id },
+            data: {
+              status: 'REVERSED',
+              reversedAt: now,
+              reversedByUserId: managerUser.id,
+              reversalReason: cancellationReason
+            }
+          });
+          if (typeof (tx.collectionAllocation as any)?.updateMany === 'function') {
+            await (tx.collectionAllocation as any).updateMany({
+              where: { collectionId: mirroredCol.id, status: 'ACTIVE' },
+              data: { status: 'REVERSED' }
+            });
+          }
+        }
+      }
+
+      if (instId && payment.status === 'CONFIRMED' && payment.receivingMethod === 'CASH') {
         const cashbox = await tx.cashbox.findFirst({
           where: { institutionId: instId, branchId: payment.branchId, status: 'ACTIVE', deletedAt: null }
         });
         if (cashbox) {
-          const updatedCashbox = await tx.cashbox.update({
-            where: { id: cashbox.id },
-            data: { currentBalance: { decrement: payment.totalAmount } }
-          });
+          // L-04: Atomic non-negative floor check (prevents overdraft/negative cashbox balance under concurrency)
+          const floorUpdate = typeof (tx.cashbox as any).updateMany === 'function'
+            ? await (tx.cashbox as any).updateMany({
+                where: { id: cashbox.id, currentBalance: { gte: payment.totalAmount } },
+                data: { currentBalance: { decrement: payment.totalAmount } }
+              })
+            : (Number(cashbox.currentBalance) >= payment.totalAmount
+                ? { count: 1 }
+                : { count: 0 });
+
+          if (!floorUpdate || floorUpdate.count !== 1) {
+            const err: any = new Error('Insufficient cashbox balance to execute reversal without creating a negative balance');
+            err.status = 409;
+            err.code = 'INSUFFICIENT_CASHBOX_BALANCE';
+            throw err;
+          }
+
+          const updatedCashbox = typeof (tx.cashbox as any).updateMany === 'function'
+            ? (await tx.cashbox.findFirst({ where: { id: cashbox.id } })) || { currentBalance: Number(cashbox.currentBalance) - payment.totalAmount }
+            : await tx.cashbox.update({
+                where: { id: cashbox.id },
+                data: { currentBalance: { decrement: payment.totalAmount } }
+              });
+
           await tx.cashboxTransaction.create({
             data: {
               institutionId: instId,
@@ -1551,12 +1627,12 @@ export const BrdSubscriptionService = {
             branchId: payment.branchId,
             actorUserId: managerUser.id,
             actorRole: 'PRIMARY_MANAGER',
-            entityType: 'SUBSCRIPTION_PAYMENT',
-            entityId: payment.id,
-            action: 'BRD_PAYMENT_CANCELLED',
-            beforeState: { status: payment.status },
-            afterState: { status: 'CANCELLED', adjustmentId: approvedAdj.id, accessStatus: 'LOCKED' },
-            reason: cancellationReason
+            targetEntity: 'SubscriptionPayment',
+            targetEntityId: payment.id,
+            eventType: 'BRD_PAYMENT_CANCELLED',
+            oldState: { status: payment.status },
+            newState: { status: 'CANCELLED', adjustmentId: approvedAdj.id, accessStatus: 'LOCKED' },
+            metadata: { reason: cancellationReason }
           }
         });
       }

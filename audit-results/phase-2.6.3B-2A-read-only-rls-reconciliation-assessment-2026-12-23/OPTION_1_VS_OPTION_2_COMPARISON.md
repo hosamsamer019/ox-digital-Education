@@ -1,0 +1,11 @@
+# Option 1 vs. Option 2 — Factual Comparison
+
+| Dimension | Option 1: In-Place RLS Reconciliation + Verified Baseline | Option 2: Clean Disposable Rebuild via `prisma migrate deploy` |
+|---|---|---|
+| **Exact Action** | Execute idempotent `20261001_enable_rls/migration.sql` + line 66 of `20261026_processed_media/migration.sql` on `ox_digital_disposable_verify`, verify `relrowsecurity = true` on all 28 tables, then run `prisma migrate resolve --applied` for all 10 migrations, followed by S-02/S-03 migration & 11 concurrency tests. | Drop/recreate `ox_digital_disposable_verify` (retaining Stage B backup), run `prisma migrate deploy` across all 10 historical migrations + S-02/S-03 migration natively, then run 11 concurrency tests. |
+| **Existing Test Data Lost** | **NONE** (preserves all 15 synthetic seed rows across 9 tables). | **15 synthetic seed rows lost:** `User` (7), `Institution` (1), `Branch` (1), `Course` (1), `Lesson` (1), `CourseEnrollment` (1), `StudentTeacher` (1), `StudentMonthlySubscription` (1), `ProcessedMedia` (1). *(All preserved in `ox_digital_disposable_verify_20261223_195425.dump`.)* |
+| **Safe on Empty DB?** | N/A (runs on existing DB). | **YES** — all 10 migrations are pure DDL + idempotent RLS/grant blocks; `20261106_institutional_accounting_core` drops legacy FK names from `20261102_task_7_1_institution_branch_foundation` and recreates Prisma-named FKs cleanly in order. |
+| **Destructive Operations / Assumptions** | None (`ENABLE ROW LEVEL SECURITY` + `IF EXISTS` grant no-op). | Dropping the existing disposable DB is destructive to its 15 synthetic rows (recoverable via Stage B backup). |
+| **Permitted by Current Approved Scope?** | **NO** — requires explicit owner authorization to execute the missing RLS SQL before baselining. | **NO** — Phase 2.6.3B-2 prohibited dropping/recreating the database; requires explicit owner authorization. |
+| **What It Proves** | Proves safe in-place baselining of an existing `db push`-created database (rehearses production/staging baseline workflow). | Proves the entire 10-migration chain replays cleanly from an empty database with zero `db push` drift. |
+| **Technically Safe on Disposable DB?** | **YES** (`ox_verify` is superuser + table owner + `BYPASSRLS`). | **YES** (isolated disposable DB, backup already verified). |

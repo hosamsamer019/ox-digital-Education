@@ -9,13 +9,24 @@ import { logger } from '@shared/utils';
 import crypto from 'crypto';
 
 /**
- * Generate a sequential, human-readable, unique receipt number
- * Format: REC-YYYYMMDD-XXXXX
+ * Phase 2.6.3A (H-2.2): Allocate a sequential, collision-resistant receipt number using the
+ * database-backed BranchReceiptCounter inside the active transaction (replaces Math.random()).
+ * Format: REC-YYYYMMDD-00001 (or CSPRNG fallback if branch counter is unavailable in unit mocks).
  */
-function generateReceiptNumber(): string {
+export async function allocateReceiptNumber(tx: any, branchId: string): Promise<string> {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const randomPart = Math.floor(10000 + Math.random() * 90000);
-  return `REC-${dateStr}-${randomPart}`;
+  if (typeof tx?.branchReceiptCounter?.upsert === 'function' && branchId) {
+    const counter = await tx.branchReceiptCounter.upsert({
+      where: { branchId },
+      update: { lastSequence: { increment: 1 } },
+      create: { branchId, lastSequence: 1 }
+    });
+    if (counter && typeof counter.lastSequence === 'number') {
+      const seqStr = String(counter.lastSequence).padStart(5, '0');
+      return `REC-${dateStr}-${seqStr}`;
+    }
+  }
+  return `REC-${dateStr}-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 }
 
 /**
@@ -55,20 +66,8 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'Invalid payload: studentId and finite positive amount are required' });
     }
 
-    // Idempotency Check
-    if (idempotencyKey) {
-      const existingIdempotency = await db.financialIdempotencyRecord.findUnique({
-        where: {
-          institutionId_idempotencyKey: {
-            institutionId: institutionId as string,
-            idempotencyKey
-          }
-        }
-      });
-      if (existingIdempotency) {
-        return res.status(existingIdempotency.statusCode).json(existingIdempotency.responsePayload);
-      }
-    }
+    // Phase 2.6.3A (H-2.1): Idempotency verification + payload-hash conflict check is performed
+    // atomically inside db.$transaction under pg_advisory_xact_lock BEFORE receipt allocation.
 
     // Verify student exists and belongs to institution
     const student = await db.user.findFirst({
@@ -214,10 +213,15 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
       }
     }
 
-    const receiptNumber = generateReceiptNumber();
+    // Phase 2.6.3A (H-2.1, H-2.2, L-03):
+    // 1. Check idempotencyKey + payload hash conflict BEFORE allocating receipt number or crediting Cashbox.
+    // 2. Allocate sequential receipt number inside transaction (no Math.random()).
+    // 3. Defer Cashbox credit & StudentObligation allocation when recorded by ACCOUNTANT until Primary Manager approval.
+    const requestHash = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ studentId, amount: numAmount, currency, tenders: normalizedTenders, cashboxId: cashboxId || null }))
+      .digest('hex');
 
-    // Phase 2.6.1 (H-2): Atomic transaction — idempotency check & record creation, Cashbox increment,
-    // Collection, Tenders, Allocations, StudentFinancialAccount, and FinancialAuditEvent execute together.
     const txResult: any = await db.$transaction(async (tx) => {
       if (idempotencyKey) {
         if (typeof (tx as any).$executeRaw === 'function') {
@@ -233,6 +237,17 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
           }
         });
         if (existingIdempotency) {
+          if (existingIdempotency.requestHash && existingIdempotency.requestHash !== requestHash) {
+            return {
+              idempotencyConflict: true,
+              statusCode: 409,
+              responsePayload: {
+                success: false,
+                error: 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH',
+                message: 'Idempotency key was already used with a different collection payload'
+              }
+            };
+          }
           return {
             idempotentHit: true,
             statusCode: existingIdempotency.statusCode,
@@ -241,9 +256,12 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
         }
       }
 
-      // 1. Process Cashbox increment if cash involved
+      const receiptNumber = await allocateReceiptNumber(tx, targetBranchId);
+
+      // 1. Process Cashbox increment ONLY when recorded directly by Primary Manager
+      // (L-03: Accountant-recorded collections defer Cashbox credit until approveCollection)
       const totalCash = cashTenders.reduce((sum, t) => sum + t.amount, 0);
-      if (totalCash > 0 && resolvedCashbox) {
+      if (totalCash > 0 && resolvedCashbox && userRole !== 'ACCOUNTANT') {
         const updatedCashbox = await tx.cashbox.update({
           where: { id: resolvedCashbox.id },
           data: {
@@ -261,7 +279,7 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
             balanceAfter: updatedCashbox.currentBalance,
             businessDate: new Date().toISOString().slice(0, 10),
             actorUserId: cashierUserId,
-            actorRole: (userRole as any) || 'ACCOUNTANT',
+            actorRole: (userRole as any) || 'PRIMARY_MANAGER',
             referenceType: 'COLLECTION',
             notes: `Receipt #${receiptNumber} - Student: ${student.name}`,
             status: 'POSTED'
@@ -282,7 +300,7 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
           allocatedAmount: 0,
           unallocatedAmount: numAmount,
           paymentMethod: normalizedTenders.length === 1 ? normalizedTenders[0].tenderType : 'OTHER',
-          status: 'COLLECTED',
+          status: userRole === 'ACCOUNTANT' ? 'PENDING_APPROVAL' : 'COLLECTED',
           notes: notes || null,
           payerUserId: payerUserId || null,
           payerName: payerName || null,
@@ -307,8 +325,10 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
         });
       }
 
-      // 4. Automatic FIFO Allocation to Oldest Pending Obligations
-      let remainingToAllocate = numAmount;
+      // 4. Phase 2.6.1 (POLICY 03 / C-2): Defer FIFO obligation allocation when recorded by ACCOUNTANT
+      // so background monthlyFeeRestriction.scheduler cannot reactivate a student prior to Primary Manager approval.
+      // Obligations are allocated atomically upon Primary Manager approval (POST /collections/:id/approve).
+      let remainingToAllocate = userRole === 'ACCOUNTANT' ? 0 : numAmount;
       let totalAllocated = 0;
 
       const pendingObligations = await tx.studentObligation.findMany({
@@ -400,10 +420,10 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
           branchId: targetBranchId,
           actorUserId: cashierUserId,
           actorRole: (userRole as any) || 'ACCOUNTANT',
-          entityType: 'COLLECTION',
-          entityId: updatedCollection.id,
-          action: userRole === 'ACCOUNTANT' ? 'COLLECTION_RECORDED_PENDING_APPROVAL' : 'COLLECTION_RECORDED',
-          afterState: {
+          targetEntity: 'Collection',
+          targetEntityId: updatedCollection.id,
+          eventType: userRole === 'ACCOUNTANT' ? 'COLLECTION_RECORDED_PENDING_APPROVAL' : 'COLLECTION_RECORDED',
+          newState: {
             receiptNumber,
             studentId,
             amountCollected: numAmount,
@@ -411,7 +431,7 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
             unallocatedAmount: numAmount - totalAllocated,
             requiresManagerApproval: userRole === 'ACCOUNTANT'
           },
-          reason: notes || `Collection #${receiptNumber} recorded`
+          metadata: { reason: notes || `Collection #${receiptNumber} recorded` }
         }
       });
 
@@ -421,7 +441,7 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
           data: {
             institutionId: institutionId as string,
             idempotencyKey,
-            requestHash: crypto.createHash('sha256').update(JSON.stringify(req.body)).digest('hex'),
+            requestHash,
             operationType: 'COLLECTION_INTAKE',
             responsePayload: updatedCollection as any,
             statusCode: 201,
@@ -433,7 +453,7 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
       return { idempotentHit: false, collection: updatedCollection };
     });
 
-    if (txResult?.idempotentHit) {
+    if (txResult?.idempotencyConflict || txResult?.idempotentHit) {
       return res.status(txResult.statusCode).json(txResult.responsePayload);
     }
 
@@ -447,61 +467,64 @@ export const createCollection = async (req: AuthRequest, res: Response) => {
     const teacherIds = Array.from(new Set(enrollments.map(e => e.course?.teacherId).filter(Boolean))) as string[];
 
     // Dispatch Central In-App Notifications
-    await NotificationEventService.onCollectionConfirmed({
-      institutionId: institutionId as string,
-      branchId: targetBranchId,
-      collectionId: result.id,
-      receiptNumber: result.receiptNumber,
-      studentId: student.id,
-      studentName: student.name,
-      totalAmount: numAmount,
-      currency,
-      payerName: payerName || student.name,
-      cashierId: cashierUserId,
-      cashierName: req.user?.email || 'Accountant',
-      teacherIds
-    });
+    // Phase 2.6.1 (POLICY 03 / C-2) & Phase 2.6.3A (L-03):
+    // Accountant payment entry MUST NEVER unilaterally activate a student, persist an immutable
+    // "CONFIRMED" PDF receipt, or emit a final payment-confirmed notification before Primary Manager approval.
+    const requiresManagerApproval = userRole === 'ACCOUNTANT';
 
-    // Permanently persist the original binary PDF receipt to durable disk storage
     let pdfPersisted = false;
-    try {
-      const fullReceipt: any = await db.collection.findUnique({
-        where: { id: result.id },
-        include: {
-          institution: { select: { id: true, name: true, code: true } },
-          branch: { select: { id: true, name: true, code: true } },
-          student: { select: { id: true, name: true, phone: true, academicLevel: true } },
-          cashier: { select: { id: true, name: true, email: true } },
-          cashbox: { select: { id: true, name: true, code: true } },
-          tenders: true,
-          allocations: { include: { obligation: true } }
-        }
-      });
-      if (fullReceipt) {
-        await persistReceiptPdf(fullReceipt);
-        pdfPersisted = true;
-      }
-    } catch (pdfErr: any) {
-      logger.error(`[Accounting] Failed to persist original PDF receipt: ${pdfErr.message}`);
-    }
-
-    if (pdfPersisted) {
-      await NotificationEventService.onReceiptReady({
+    if (!requiresManagerApproval) {
+      await NotificationEventService.onCollectionConfirmed({
         institutionId: institutionId as string,
         branchId: targetBranchId,
         collectionId: result.id,
         receiptNumber: result.receiptNumber,
         studentId: student.id,
-        receiptPdfUrl: `/api/accounting/receipts/${result.id}/pdf`,
+        studentName: student.name,
         totalAmount: numAmount,
-        currency
+        currency,
+        payerName: payerName || student.name,
+        cashierId: cashierUserId,
+        cashierName: req.user?.email || 'Primary Manager',
+        teacherIds
       });
+
+      // Permanently persist the original binary PDF receipt to durable disk storage
+      try {
+        const fullReceipt: any = await db.collection.findUnique({
+          where: { id: result.id },
+          include: {
+            institution: { select: { id: true, name: true, code: true } },
+            branch: { select: { id: true, name: true, code: true } },
+            student: { select: { id: true, name: true, phone: true, academicLevel: true } },
+            cashier: { select: { id: true, name: true, email: true } },
+            cashbox: { select: { id: true, name: true, code: true } },
+            tenders: true,
+            allocations: { include: { obligation: true } }
+          }
+        });
+        if (fullReceipt) {
+          await persistReceiptPdf(fullReceipt);
+          pdfPersisted = true;
+        }
+      } catch (pdfErr: any) {
+        logger.error(`[Accounting] Failed to persist original PDF receipt: ${pdfErr.message}`);
+      }
+
+      if (pdfPersisted) {
+        await NotificationEventService.onReceiptReady({
+          institutionId: institutionId as string,
+          branchId: targetBranchId,
+          collectionId: result.id,
+          receiptNumber: result.receiptNumber,
+          studentId: student.id,
+          receiptPdfUrl: `/api/accounting/receipts/${result.id}/pdf`,
+          totalAmount: numAmount,
+          currency
+        });
+      }
     }
 
-    // Phase 2.6.1 (POLICY 03 / C-2): Accountant payment entry MUST NEVER unilaterally activate a student.
-    // Activation eligibility is recalculated ONLY upon Primary Manager approval (POST /collections/:id/approve)
-    // or when recorded directly by the canonical Primary Manager.
-    const requiresManagerApproval = userRole === 'ACCOUNTANT';
     if (!requiresManagerApproval && isAuthorizedPrimaryManager(req.user)) {
       try {
         await MonthlyFeeAccessControlService.evaluateStudentFinancialAccess(
@@ -833,11 +856,11 @@ export const requestReversal = async (req: AuthRequest, res: Response) => {
           branchId: collection.branchId,
           actorUserId: requesterId,
           actorRole: 'ACCOUNTANT',
-          entityType: 'FINANCIAL_ADJUSTMENT',
-          entityId: adj.id,
-          action: 'REVERSAL_REQUESTED',
-          afterState: { collectionId: collection.id, receiptNumber: collection.receiptNumber, amount: refundAmount },
-          reason: reason.trim()
+          targetEntity: 'FinancialAdjustment',
+          targetEntityId: adj.id,
+          eventType: 'REVERSAL_REQUESTED',
+          newState: { collectionId: collection.id, receiptNumber: collection.receiptNumber, amount: refundAmount },
+          metadata: { reason: reason.trim() }
         }
       });
 
@@ -976,7 +999,13 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
         throw new Error('Associated confirmed collection not found for reversal compensation');
       }
 
-      // Check remaining eligible reversal amount
+      // Phase 2.6.3A (H-2.3): Serialize concurrent partial/full reversals on the SAME parent Collection
+      if (typeof (tx as any).$executeRaw === 'function') {
+        const parentLockKey = `collection:reversal:${collection.id}`;
+        await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${parentLockKey}))`;
+      }
+
+      // Check remaining eligible reversal amount under parent-collection advisory lock
       const priorApproved = await tx.financialAdjustment.findMany({
         where: {
           institutionId: institutionId as string,
@@ -1064,12 +1093,29 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
         }
       }
 
-      // 6. Deduct from cashbox via compensatory transaction if CASH was used
+      // 6. Deduct from cashbox via compensatory transaction ONLY if CASH was actually credited
+      // (Phase 2.6.3A L-03/L-04: skip Cashbox debit if reversing an unapproved Accountant collection whose credit was deferred)
+      const [pendingRecordEvt, approvedRecordEvt] = await Promise.all([
+        typeof tx.financialAuditEvent?.findFirst === 'function'
+          ? tx.financialAuditEvent.findFirst({
+              where: { institutionId: institutionId as string, targetEntity: 'Collection', targetEntityId: collection.id, eventType: 'COLLECTION_RECORDED_PENDING_APPROVAL' },
+              select: { id: true }
+            })
+          : Promise.resolve(null),
+        typeof tx.financialAuditEvent?.findFirst === 'function'
+          ? tx.financialAuditEvent.findFirst({
+              where: { institutionId: institutionId as string, targetEntity: 'Collection', targetEntityId: collection.id, eventType: 'COLLECTION_APPROVED' },
+              select: { id: true }
+            })
+          : Promise.resolve(null)
+      ]);
+      const wasCashboxCredited = !(pendingRecordEvt && !approvedRecordEvt);
+
       const cashTenders = (collection.tenders || []).filter((t: any) => t.tenderType === 'CASH');
       const totalCashInCollection = cashTenders.reduce((sum: number, t: any) => sum + Number(t.amount), 0);
       const cashToDeduct = Math.round(totalCashInCollection * refundRatio * 100) / 100;
 
-      if (cashToDeduct > 0 && collection.cashboxId) {
+      if (wasCashboxCredited && cashToDeduct > 0 && collection.cashboxId) {
         const cashboxDebit = await tx.cashbox.updateMany({
           where: {
             id: collection.cashboxId,
@@ -1082,7 +1128,10 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
           data: { currentBalance: { decrement: cashToDeduct } }
         });
         if (cashboxDebit.count !== 1) {
-          throw new Error(`Insufficient active cashbox balance to deduct reversal amount (${cashToDeduct} EGP)`);
+          const floorErr: any = new Error(`Insufficient active cashbox balance to deduct reversal amount (${cashToDeduct} EGP)`);
+          floorErr.statusCode = 409;
+          floorErr.errorCode = 'INSUFFICIENT_CASHBOX_BALANCE';
+          throw floorErr;
         }
         const updatedCashbox = await tx.cashbox.findUnique({ where: { id: collection.cashboxId } });
 
@@ -1139,6 +1188,13 @@ export const reviewReversal = async (req: AuthRequest, res: Response) => {
     });
   } catch (error: any) {
     logger.error(`[Accounting] Error reviewing reversal: ${error.message}`);
+    if (error?.statusCode === 409) {
+      return res.status(409).json({
+        success: false,
+        error: error.errorCode || 'CONFLICT',
+        message: error.message
+      });
+    }
     return res.status(500).json({ message: 'Error reviewing reversal', error: error.message });
   }
 };
@@ -1176,6 +1232,16 @@ export const approveCollection = async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ message: 'Collection not found' });
     }
 
+    // Phase 2.6.3A (L-02): Block cross-flow activation bypass on mirrored BRD collections.
+    // Mirrored BRD subscription payments MUST be approved exclusively via POST /api/manager/payments/:paymentId/approve.
+    if (typeof collection.notes === 'string' && collection.notes.includes('[BRD_PAYMENT:')) {
+      return res.status(409).json({
+        success: false,
+        error: 'BRD_APPROVAL_REQUIRED',
+        message: 'Mirrored BRD subscription collections must be approved through the BRD payment approval endpoint.'
+      });
+    }
+
     if (collection.status === 'REVERSED') {
       return res.status(409).json({
         success: false,
@@ -1202,14 +1268,116 @@ export const approveCollection = async (req: AuthRequest, res: Response) => {
       const existingApproval = await tx.financialAuditEvent.findFirst({
         where: {
           institutionId: institutionId as string,
-          entityType: 'COLLECTION',
-          entityId: collection.id,
-          action: 'COLLECTION_APPROVED'
+          targetEntity: 'Collection',
+          targetEntityId: collection.id,
+          eventType: 'COLLECTION_APPROVED'
         }
       });
 
       if (existingApproval) {
         return { alreadyApproved: true };
+      }
+
+      // Phase 2.6.3B-2 (S-02): Transition Collection status to COLLECTED atomically upon Primary Manager approval
+      if (collection.status === 'PENDING_APPROVAL' && typeof tx.collection?.update === 'function') {
+        await tx.collection.update({
+          where: { id: collection.id },
+          data: { status: 'COLLECTED' }
+        });
+      }
+
+      // Phase 2.6.3A (L-03): Credit Cashbox atomically upon Primary Manager approval when Cashbox credit was deferred
+      if (collection.cashboxId) {
+        const cashTenders = (await (tx.collectionTender as any)?.findMany?.({
+          where: { collectionId: collection.id, tenderType: 'CASH' }
+        })) || [];
+        const totalCash = cashTenders.length > 0
+          ? cashTenders.reduce((sum: number, t: any) => sum + Number(t.amount), 0)
+          : (collection.paymentMethod === 'CASH' ? Number(collection.amountCollected) : 0);
+
+        if (totalCash > 0) {
+          const updatedCashbox = await tx.cashbox.update({
+            where: { id: collection.cashboxId },
+            data: { currentBalance: { increment: totalCash } }
+          });
+          await tx.cashboxTransaction.create({
+            data: {
+              institutionId: institutionId as string,
+              branchId: collection.branchId,
+              cashboxId: collection.cashboxId,
+              type: 'COLLECTION',
+              amount: totalCash,
+              balanceAfter: updatedCashbox.currentBalance,
+              businessDate: new Date().toISOString().slice(0, 10),
+              actorUserId: approverId,
+              actorRole: 'PRIMARY_MANAGER',
+              referenceType: 'COLLECTION',
+              referenceId: collection.id,
+              notes: `Approved Receipt #${collection.receiptNumber}`,
+              status: 'POSTED'
+            }
+          });
+        }
+      }
+
+      // Phase 2.6.1 (POLICY 03 / POLICY 06): Allocate unallocated collection amount FIFO to pending obligations
+      // atomically upon Primary Manager approval (deferred from Accountant createCollection).
+      let remainingToAllocate = Number(collection.unallocatedAmount || 0);
+      let totalNewlyAllocated = 0;
+      if (remainingToAllocate > 0) {
+        const pendingObligations = await tx.studentObligation.findMany({
+          where: {
+            studentId: collection.studentId,
+            institutionId: institutionId as string,
+            status: { in: ['PENDING', 'PARTIALLY_PAID', 'OVERDUE'] }
+          },
+          orderBy: { dueDate: 'asc' }
+        });
+
+        for (const obligation of pendingObligations) {
+          if (remainingToAllocate <= 0) break;
+          const due = Number(obligation.amountDue);
+          const collected = Number(obligation.amountCollected);
+          const unpaid = due - collected;
+          if (unpaid <= 0) continue;
+
+          const allocationForThis = Math.min(remainingToAllocate, unpaid);
+          await tx.collectionAllocation.create({
+            data: {
+              idempotencyKey: `ALLOC_${collection.id}_${obligation.id}`,
+              institutionId: institutionId as string,
+              branchId: collection.branchId,
+              studentId: collection.studentId,
+              agreementId: obligation.agreementId,
+              collectionId: collection.id,
+              obligationId: obligation.id,
+              amount: allocationForThis,
+              allocatedByUserId: approverId,
+              status: 'ACTIVE',
+              notes: `Allocated upon Primary Manager approval of receipt #${collection.receiptNumber}`
+            }
+          });
+
+          const newCollected = collected + allocationForThis;
+          const newStatus = newCollected >= due ? 'FULFILLED' : 'PARTIALLY_PAID';
+          await tx.studentObligation.update({
+            where: { id: obligation.id },
+            data: { amountCollected: newCollected, status: newStatus }
+          });
+
+          remainingToAllocate -= allocationForThis;
+          totalNewlyAllocated += allocationForThis;
+        }
+
+        if (totalNewlyAllocated > 0) {
+          await tx.collection.update({
+            where: { id: collection.id },
+            data: {
+              allocatedAmount: Number(collection.allocatedAmount || 0) + totalNewlyAllocated,
+              unallocatedAmount: Math.max(0, Number(collection.unallocatedAmount || 0) - totalNewlyAllocated)
+            }
+          });
+        }
       }
 
       const auditEvent = await tx.financialAuditEvent.create({
@@ -1218,16 +1386,16 @@ export const approveCollection = async (req: AuthRequest, res: Response) => {
           branchId: collection.branchId,
           actorUserId: approverId,
           actorRole: 'PRIMARY_MANAGER',
-          entityType: 'COLLECTION',
-          entityId: collection.id,
-          action: 'COLLECTION_APPROVED',
-          afterState: {
+          targetEntity: 'Collection',
+          targetEntityId: collection.id,
+          eventType: 'COLLECTION_APPROVED',
+          newState: {
             receiptNumber: collection.receiptNumber,
             studentId: collection.studentId,
             amountCollected: Number(collection.amountCollected),
             approvedById: approverId
           },
-          reason: notes || `Collection #${collection.receiptNumber} approved by Primary Manager`
+          metadata: { reason: notes || `Collection #${collection.receiptNumber} approved by Primary Manager` }
         }
       });
 

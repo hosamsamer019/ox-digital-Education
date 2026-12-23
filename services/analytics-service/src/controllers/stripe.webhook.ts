@@ -454,7 +454,7 @@ export const stripeWebhook = async (req: Request, res: Response) => {
         ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)));
 
         if (providerOrderIds.length > 0) {
-          const lockKey = `stripe:refund:${providerOrderIds[0]}`;
+          const lockKey = `stripe-pay:${providerOrderIds[0]}`;
           await (db as any).$transaction(async (tx: any) => {
             if (typeof tx.$executeRaw === 'function') {
               await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;

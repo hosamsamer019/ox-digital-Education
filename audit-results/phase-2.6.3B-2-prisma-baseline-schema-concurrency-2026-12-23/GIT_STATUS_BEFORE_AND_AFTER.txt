@@ -1,0 +1,19 @@
+=== PHASE 2.6.3B-2 (OPTION 1) GIT STATUS BEFORE AND AFTER (ZERO GIT MUTATIONS) ===
+Workspace: D:\OX-DIGITAL\Mathe\OX-DIGITAL-GITHUB
+Branch:    main
+HEAD Before: 1a0f96525a066ecf8e5cc7e9f801b07c225574e7 ("23-12")
+HEAD After:  1a0f96525a066ecf8e5cc7e9f801b07c225574e7 (UNCHANGED)
+
+Files modified in Phase 2.6.3B-2 (Option 1 — strictly approved scope):
+  M packages/database/prisma/schema.prisma (+2 lines: S-02 PENDING_APPROVAL, S-03 @@unique([provider, providerOrderId]))
+  M services/user-service/src/controllers/accounting/collections.controller.ts (native PENDING_APPROVAL)
+  M services/user-service/src/services/brdSubscription.service.ts (native PENDING_APPROVAL on mirrored Collection)
+  M services/user-service/src/controllers/accounting/receipts.controller.ts (native PENDING_APPROVAL check)
+  M services/user-service/src/controllers/accounting/reports.controller.ts (native PENDING_APPROVAL aggregation)
+
+New approved migration created:
+  ?? packages/database/prisma/migrations/20261223180000_add_pending_collection_approval_and_provider_order_unique/migration.sql
+
+Preserved backup & audit artifacts:
+  ?? audit-results/phase-2.6.3B-2-backups/ox_digital_disposable_verify_20261223_195425.dump
+  ?? audit-results/phase-2.6.3B-2-prisma-baseline-schema-concurrency-2026-12-23/

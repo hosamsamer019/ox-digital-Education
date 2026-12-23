@@ -450,6 +450,7 @@ model Payment {
   institution     Institution?  @relation(fields: [institutionId], references: [id], onDelete: Restrict)
   branch          Branch?       @relation(fields: [branchId], references: [id], onDelete: SetNull)
 
+  @@unique([provider, providerOrderId])
   @@index([userId])
   @@index([providerOrderId])
   @@index([createdAt])
@@ -1438,6 +1439,7 @@ enum PaymentMethod {
 }
 
 enum CollectionStatus {
+  PENDING_APPROVAL
   COLLECTED
   DEPOSITED
   REVERSED
